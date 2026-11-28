@@ -10,6 +10,8 @@ let activeId = null;
 let tabsApi = null;   // main.js가 넣어 주는 탭 목록/열기/전환/닫기
 const setActive = (id, contents) => { activeId = id; wc = contents; };
 const setTabs = (api) => { tabsApi = api; };
+let shoppingGuard = () => false; // main.js: 네이버 쇼핑 주소면 true (이 브라우저에서 열지 않음)
+const setShoppingGuard = (fn) => { shoppingGuard = fn; };
 let bmApi = null;     // main.js가 넣어 주는 북마크 목록/추가
 const setBookmarks = (api) => { bmApi = api; };
 
@@ -243,6 +245,9 @@ async function navigate(url) {
   else {
     if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) url = "https://" + url;
     if (!/^https?:/i.test(url)) throw new Error("http/https 주소만 열 수 있습니다.");
+    if (shoppingGuard(url)) {
+      throw new Error("네이버 쇼핑 페이지는 이 브라우저의 자동 접근을 막기 때문에 열지 않습니다. 상품·가격 정보는 naver_shopping_search(네이버 공식 API)로 가져오세요. 사용자가 페이지를 직접 봐야 하면 링크를 알려 주면 됩니다(이 브라우저에서 누르면 크롬에서 열림).");
+    }
     let failed = null;
     // 이번에 연 주소의 실패만 센다 (탭에서 이전에 로딩 중이던 다른 페이지의 실패는 무시)
     const norm = (u) => String(u).replace(/[#?].*$/, "").replace(/\/$/, "").toLowerCase();
@@ -517,6 +522,6 @@ async function screenshot(region) {
 }
 
 module.exports = {
-  setActive, setTabs, setBookmarks, resolveSession, inSession, currentTabId, useCurrentTab, listBookmarks, addBookmark, waitReady, listTabs, newTab, newWindow, switchTab, closeTab, navigate, naverSearch, getPageText, readPage, find, click,
+  setActive, setTabs, setBookmarks, setShoppingGuard, resolveSession, inSession, currentTabId, useCurrentTab, listBookmarks, addBookmark, waitReady, listTabs, newTab, newWindow, switchTab, closeTab, navigate, naverSearch, getPageText, readPage, find, click,
   typeText, pressKey, scroll, scrollTo, formInput, screenshot, where, setConfirm,
 };

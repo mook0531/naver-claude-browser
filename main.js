@@ -115,6 +115,39 @@ function loadPrefs() { try { return JSON.parse(fs.readFileSync(prefsPath(), "utf
 function savePrefs(p) { fs.mkdirSync(path.dirname(prefsPath()), { recursive: true }); fs.writeFileSync(prefsPath(), JSON.stringify(p)); }
 const confirmOn = () => loadPrefs().confirm === true;
 ipcMain.handle("prefs:confirm:get", () => confirmOn());
+
+// ---------- 네이버 쇼핑은 크롬에서 ----------
+// 네이버 쇼핑은 일반 크롬이 아닌 브라우저·자동화된 접근을 막는다(이 브라우저도 차단됨). 차단을 피하려 위장하지 않고,
+// 쇼핑 페이지로 가는 순간 사용자의 기본 브라우저(크롬)에서 열어 준다. 메뉴에서 끌 수 있음(기본: 켬).
+const SHOP_HOST = /(^|\.)(shopping\.naver\.com|smartstore\.naver\.com|brand\.naver\.com)$/i;
+const isShoppingUrl = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) && SHOP_HOST.test(x.hostname); } catch { return false; } };
+const shopInChrome = () => loadPrefs().shopInChrome !== false;
+let lastExternal = { url: "", at: 0 };
+function openShoppingInChrome(url, wc) {
+  if (lastExternal.url === url && Date.now() - lastExternal.at < 3000) return; // 같은 주소를 연달아 두 번 열지 않음
+  lastExternal = { url, at: Date.now() };
+  shell.openExternal(url);
+  logger.log("INFO", "네이버 쇼핑 주소를 기본 브라우저에서 엶:", url);
+  const t = wc && [...tabMap.values()].find((x) => x.wc === wc), info = t && wins.get(t.winId);
+  for (const w of info ? [info] : allWins()) sendTo(w, "ui:notice", "🛒 네이버 쇼핑은 이 브라우저의 접속을 막아서 크롬(기본 브라우저)에서 열었습니다.");
+}
+function installShoppingRoute() {
+  const urls = ["*://shopping.naver.com/*", "*://*.shopping.naver.com/*", "*://smartstore.naver.com/*", "*://*.smartstore.naver.com/*", "*://brand.naver.com/*", "*://*.brand.naver.com/*"];
+  session.defaultSession.webRequest.onBeforeRequest({ urls }, (details, callback) => {
+    if (details.resourceType === "mainFrame" && shopInChrome() && isShoppingUrl(details.url)) {
+      openShoppingInChrome(details.url, details.webContents);
+      return callback({ cancel: true }); // 지금 페이지는 그대로 둔다
+    }
+    callback({});
+  });
+}
+driver.setShoppingGuard((u) => shopInChrome() && isShoppingUrl(u));
+// 이동하기 전에 확인: 네이버 쇼핑이면 크롬에서 열고 true (이 브라우저에서는 이동하지 않음)
+function routeShopping(url, wc) {
+  if (!shopInChrome() || !isShoppingUrl(url)) return false;
+  openShoppingInChrome(url, wc);
+  return true;
+}
 ipcMain.handle("prefs:confirm:set", (_e, on) => {
   savePrefs({ ...loadPrefs(), confirm: !!on });
   for (const w of BrowserWindow.getAllWindows()) w.webContents.send("prefs:confirm", !!on); // 모든 창의 버튼 표시 맞추기
@@ -198,11 +231,18 @@ function createTab(info, url = HOME, { activate = true, focus = "page", index } 
 
   // 새 창으로 여는 링크(target=_blank, Ctrl+클릭)는 같은 창의 새 탭으로, Shift+클릭은 새 창으로
   wc.setWindowOpenHandler(({ url: u, disposition }) => {
-    if (/^https?:/i.test(u)) {
+    if (/^https?:/i.test(u) && !routeShopping(u, wc)) {
       if (disposition === "new-window") createWindow(u);
       else createTab(info, u, { activate: disposition !== "background-tab", index: info.order.indexOf(id) + 1 });
     }
     return { action: "deny" };
+  });
+  // 페이지 안 링크·자동 이동이 네이버 쇼핑으로 가면: 지금 페이지는 그대로 두고 크롬에서 연다
+  wc.on("will-navigate", (e) => { if (routeShopping(e.url, wc)) e.preventDefault(); });
+  wc.on("will-redirect", (e) => { if (routeShopping(e.url, wc)) e.preventDefault(); });
+  // 그래도 네트워크 단계에서 막혀 오류 화면이 되면 이전 페이지로 돌아간다
+  wc.on("did-fail-load", (_e, code, _d, failedUrl, isMain) => {
+    if (isMain && code === -20 && isShoppingUrl(failedUrl) && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
   });
   for (const ev of ["page-title-updated", "did-navigate", "did-navigate-in-page", "did-start-loading", "did-stop-loading"]) {
     wc.on(ev, () => pushState(info));
@@ -271,7 +311,7 @@ ipcMain.on("nav", (e, op, arg) => {
   else if (op === "forward") { if (h.canGoForward()) h.goForward(); }
   else if (op === "reload") wc.reload();
   else if (op === "home") wc.loadURL(HOME).catch(() => {});
-  else if (op === "load" && /^https?:/i.test(arg || "")) wc.loadURL(arg).catch(() => {});
+  else if (op === "load" && /^https?:/i.test(arg || "")) { if (!routeShopping(arg, wc)) wc.loadURL(arg).catch(() => {}); }
   if (op !== "reload") wc.focus(); // 이동 후에는 페이지에서 바로 입력·스크롤할 수 있게
 });
 // 앱 안 대화창이 "현재 페이지 첨부"할 때 쓰는 글 추출 (블로그·카페처럼 iframe 안 본문 포함)
@@ -393,6 +433,7 @@ const sameUrl = bm.sameUrl;
 // 북마크 열기: here = 지금 탭, newtab = 새 탭, background = 뒤쪽 새 탭, newwindow = 새 창
 function openBookmarkIn(win, url, mode = "here") {
   const info = win && wins.get(win.id);
+  if (routeShopping(url, info && activeWc(info))) return;
   if (mode === "newwindow" || !info) return createWindow(url);
   if (mode === "newtab" || mode === "background") return createTab(info, url, { activate: mode === "newtab" });
   const wc = activeWc(info);
@@ -688,6 +729,7 @@ function buildMenu() {
         const { response } = await dialog.showMessageBox(w, { type: "question", buttons: ["지우기", "취소"], defaultId: 1, cancelId: 1, message: "방문 기록을 모두 지울까요?", detail: "주소창 자동완성에 쓰이는 방문 기록입니다. 북마크는 지워지지 않습니다.", noLink: true });
         if (response === 0) { history = {}; saveHistorySoon(); }
       } },
+      { label: "네이버 쇼핑은 크롬에서 열기", type: "checkbox", checked: shopInChrome(), click: (mi) => savePrefs({ ...loadPrefs(), shopInChrome: mi.checked }) },
       { label: "이 페이지를 기본 브라우저(크롬)에서 열기", accelerator: "CmdOrCtrl+Shift+O", click: () => {
         const w = BrowserWindow.getFocusedWindow(); const wc = activeWc(w && wins.get(w.id));
         if (wc && /^https?:/i.test(wc.getURL())) shell.openExternal(wc.getURL());
@@ -785,6 +827,7 @@ if (!app.requestSingleInstanceLock()) {
   // 이미 켜져 있을 때 아이콘을 또 누르면 새 창을 연다 (Claude 연결이 실행한 경우는 창을 더 열지 않음)
   app.on("second-instance", (_e, argv) => { if (!argv.includes("--from-claude")) createWindow(); });
   app.whenReady().then(() => {
+    installShoppingRoute();
     // 직원 PC: 앱 폴더에 넣어 둔 회사 공용 키 파일(naver-api-key.json)이 있으면 등록
     if (naverApi.importSharedKeyFile(__dirname)) console.log("네이버 쇼핑 API 키를 등록했습니다.");
     buildMenu();

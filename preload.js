@@ -61,4 +61,5 @@ contextBridge.exposeInMainWorld("api", {
   onFocusAddress: (cb) => ipcRenderer.on("ui:focus-address", () => cb()),
   onTabsShortcut: (cb) => ipcRenderer.on("tabs:shortcut", (_e, key) => cb(key)),
   onMcpActivity: (cb) => ipcRenderer.on("mcp:activity", (_e, label) => cb(label)),
+  onNotice: (cb) => ipcRenderer.on("ui:notice", (_e, text) => cb(text)),
 });

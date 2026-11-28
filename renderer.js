@@ -496,6 +496,15 @@ async function getPage() {
   return { ...p, body, usingSelection, truncated };
 }
 
+// ---------- 짧은 안내 (예: 네이버 쇼핑을 크롬에서 열었음) ----------
+let noticeTimer = null;
+window.api.onNotice((text) => {
+  clearTimeout(noticeTimer);
+  $("mcp-activity").textContent = text;
+  $("mcp-activity").hidden = false;
+  noticeTimer = setTimeout(() => { $("mcp-activity").hidden = true; }, 5000);
+});
+
 // ---------- Claude 앱(MCP)이 조작 중일 때 표시 ----------
 let mcpTimer = null;
 window.api.onMcpActivity((label) => {
