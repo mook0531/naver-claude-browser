@@ -167,6 +167,31 @@ function createStore(filePath, onChange = () => {}) {
       let c = 0; walk(n.children, (x) => { if (x.type === "url") c++; });
       return c;
     },
+    // 크롬과 똑같이 맞추기: 크롬의 폴더 구조·순서 그대로 다시 만든다 (roots[0] = 주 프로필).
+    // 크롬에 없는 이 브라우저 북마크는 "이 브라우저 북마크" 폴더에 보관하고, 바꾸기 전 파일은 백업한다.
+    replaceWithChrome(roots) {
+      const old = load();
+      const backup = filePath().replace(/\.json$/, "") + `.backup-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+      try { fs.copyFileSync(filePath(), backup); } catch {}
+      const conv = (children) => (children || []).map((c) => c.type === "folder"
+        ? { id: newId(), type: "folder", title: clean(c.name) || "폴더", children: conv(c.children) }
+        : /^https?:/i.test(c.url || "") ? { id: newId(), type: "url", title: clean(c.name) || c.url, url: c.url } : null).filter(Boolean);
+      const r = roots[0] || {};
+      const tree = conv(r.bookmark_bar && r.bookmark_bar.children);
+      const other = conv(r.other && r.other.children), synced = conv(r.synced && r.synced.children);
+      if (other.length) tree.push({ id: newId(), type: "folder", title: "기타 북마크", children: other });
+      if (synced.length) tree.push({ id: newId(), type: "folder", title: "모바일 북마크", children: synced });
+      save(tree);
+      // 다른 크롬 프로필은 겹치지 않는 것만 합침
+      if (roots.length > 1) api.mergeChrome(roots.slice(1));
+      // 크롬에 없던 북마크 보관
+      const now = load(), keep = [];
+      walk(old, (n) => { if (n.type === "url" && !findUrl(now, n.url)) keep.push({ id: newId(), type: "url", title: n.title, url: n.url }); });
+      if (keep.length) { now.push({ id: newId(), type: "folder", title: "이 브라우저 북마크", children: keep }); save(now); }
+      let total = 0; walk(load(), (n) => { if (n.type === "url") total++; });
+      return { total, kept: keep.length, backup };
+    },
+
     // 크롬 북마크 트리 합치기: 같은 위치의 같은 이름 폴더는 합치고, 이미 있는 주소는 건너뜀
     mergeChrome(roots) {
       const tree = load();

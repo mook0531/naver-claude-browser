@@ -9,6 +9,7 @@ const { StreamableHTTPServerTransport } = require("@modelcontextprotocol/sdk/ser
 const { z } = require("zod");
 const b = require("./browser-driver");
 const naverApi = require("./naver-api");
+const logger = require("./logger");
 
 const DEFAULT_PORT = 39217;
 
@@ -51,6 +52,7 @@ function buildServer(onActivity, sid) {
         await b.waitReady().catch(() => {}); // 앱이 막 켜졌으면 첫 탭 준비를 잠깐 기다림
         tabId = sid ? await lockOn("resolve", () => b.resolveSession(sid)) : null; // 이 대화의 작업 탭
       } catch (e) {
+        logger.log("TOOL", `${name}: 작업 탭을 정하지 못함:`, e.message || e);
         return { isError: true, content: [{ type: "text", text: "오류: " + (e.message || e) }] };
       }
       return lockOn(tabId || "global", () => b.inSession(sid, tabId, async () => {
@@ -59,6 +61,7 @@ function buildServer(onActivity, sid) {
           const out = await fn(args);
           return typeof out === "string" ? { content: [{ type: "text", text: out }] } : out;
         } catch (e) {
+          logger.log("TOOL", `${name} ${JSON.stringify(args).slice(0, 200)} [${tabId || "-"}]:`, e.message || e);
           return { isError: true, content: [{ type: "text", text: "오류: " + (e.message || e) }] };
         } finally {
           onActivity(null, b.currentTabId() || tabId);

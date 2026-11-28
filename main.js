@@ -6,6 +6,23 @@ const Anthropic = require("@anthropic-ai/sdk");
 const driver = require("./browser-driver");
 const { startMcpServer } = require("./mcp-server");
 const naverApi = require("./naver-api");
+const logger = require("./logger");
+const { reportExtras, writeReport } = require("./report-common");
+
+// ---------- 오류 기록 ----------
+// 처리되지 않은 오류는 오류 창을 계속 띄우는 대신 기록 파일(사용자 데이터 폴더/logs/app.log)에 남긴다
+logger.setLogDir(path.join(app.getPath("userData"), "logs"));
+logger.log("INFO", `앱 시작 v${require("./package.json").version}, Electron ${process.versions.electron}, ${process.platform}`);
+process.on("uncaughtException", (e) => { logger.log("ERROR", "처리되지 않은 오류:", e); console.error(e); });
+process.on("unhandledRejection", (e) => { logger.log("ERROR", "처리되지 않은 비동기 오류:", e); });
+async function makeReport(win) {
+  const tabs = typeof tabMap !== "undefined" ? tabMap.size : 0, ws = typeof wins !== "undefined" ? wins.size : 0;
+  const text = logger.buildReport({ appVersion: require("./package.json").version, extra: { ...reportExtras(app.getPath("userData")), "열린 창/탭": `${ws}개 / ${tabs}개` } });
+  const file = writeReport(text);
+  logger.log("INFO", "오류 보고서 만듦:", file);
+  const { response } = await dialog.showMessageBox(win, { type: "info", title: "오류 보고서", message: "바탕화면에 오류 보고서를 만들었습니다.", detail: `${file}\n\n이 파일을 그대로 보내 주세요. API 키·토큰 같은 비밀 값은 가려져 있습니다.`, buttons: ["폴더 열기", "닫기"], noLink: true });
+  if (response === 0) shell.showItemInFolder(file);
+}
 
 // 선택 가능한 모델 (가격: 입력/출력 100만 토큰당 달러)
 const MODELS = {
@@ -83,6 +100,8 @@ function createWindow(url, { background = false } = {}) {
       if (next && next.activeTab) setGlobalActive(next.activeTab);
     }
   });
+  win.webContents.on("console-message", (ev) => { if (ev.level === "error") logger.log("UI", `창 ${info.no}: ${ev.message} (${String(ev.sourceId).split("/").pop()}:${ev.lineNumber})`); });
+  win.webContents.on("render-process-gone", (_e, d) => logger.log("ERROR", `창 ${info.no} 화면이 멈춤:`, d.reason));
   win.loadFile(path.join(__dirname, "index.html"), { query: { win: String(info.no) } });
   createTab(info, url || HOME, { activate: true, focus: background ? "none" : "page" }); // 첫 탭은 바로 만든다
   if (background) win.showInactive();
@@ -195,6 +214,7 @@ function createTab(info, url = HOME, { activate = true, focus = "page", index } 
   wc.on("page-title-updated", (_e, title) => recordVisit(wc.getURL(), title, false));
   // 페이지 안 Ctrl+클릭 등으로 생긴 포커스 이동 시 Claude 대상도 맞춘다
   wc.on("focus", () => { if (info.activeTab === id) setGlobalActive(id); });
+  wc.on("render-process-gone", (_e, d) => logger.log("ERROR", `${id} 페이지가 멈춤:`, d.reason, wc.getURL()));
   wc.loadURL(url).catch(() => {});
 
   if (activate || !info.activeTab) activateTab(info, id, { focus });
@@ -486,6 +506,7 @@ ipcMain.handle("bm:bar-menu", (e) => new Promise((resolve) => {
   Menu.buildFromTemplate([
     { label: "새 폴더…", click: () => { picked = { action: "newfolder", parentId: null }; } },
     { label: "크롬에서 북마크·방문 기록 가져오기", click: () => importChromeWithDialog(win) },
+    { label: "크롬 북마크와 똑같이 맞추기 (폴더 구조 그대로)…", click: () => replaceWithChromeDialog(win) },
     { type: "separator" },
     { label: "북마크 막대 숨기기 (Ctrl+Shift+B)", click: () => { picked = { action: "hidebar" }; } },
   ]).popup({ window: win, callback: () => setTimeout(() => resolve(picked), 0) });
@@ -583,6 +604,27 @@ async function importChromeWithDialog(win, what = "all") {
   return { bookmarks: bmRes, history: hi };
 }
 ipcMain.handle("bm:import-chrome", (e) => importChromeWithDialog(BrowserWindow.fromWebContents(e.sender)));
+
+// 크롬과 똑같이 맞추기 (예전에 폴더 없이 가져와서 막대에 다 펼쳐진 경우 등)
+async function replaceWithChromeDialog(win) {
+  const files = chromeBookmarkFiles();
+  if (!files.length) { await dialog.showMessageBox(win, { type: "info", message: "크롬 북마크를 찾지 못했습니다.", detail: "이 컴퓨터에 크롬이 설치되어 있는지 확인해 주세요.", buttons: ["확인"], noLink: true }); return; }
+  const { response } = await dialog.showMessageBox(win, {
+    type: "question", buttons: ["크롬과 똑같이 맞추기", "취소"], defaultId: 0, cancelId: 1, noLink: true,
+    message: "북마크를 크롬과 똑같이 맞출까요?",
+    detail: "크롬의 폴더 구조와 순서 그대로 북마크를 다시 만듭니다.\n크롬에 없고 이 브라우저에서만 추가한 북마크는 '이 브라우저 북마크' 폴더에 보관하고, 지금 북마크는 백업 파일로 저장합니다.",
+  });
+  if (response !== 0) return;
+  // 주 프로필(Default)을 먼저
+  const sorted = files.sort((a, b) => (/[\\/]Default[\\/]/.test(a) ? -1 : /[\\/]Default[\\/]/.test(b) ? 1 : 0));
+  const roots = [];
+  for (const f of sorted) { try { roots.push(JSON.parse(fs.readFileSync(f, "utf8")).roots || {}); } catch (e) { logger.log("ERROR", "크롬 북마크 파일을 읽지 못함:", f, e.message); } }
+  const r = bm.replaceWithChrome(roots);
+  logger.log("INFO", "크롬과 똑같이 맞춤:", JSON.stringify(r));
+  await dialog.showMessageBox(win, { type: "info", buttons: ["확인"], noLink: true, message: `크롬과 똑같이 맞췄습니다. (북마크 ${r.total}개)`,
+    detail: (r.kept ? `크롬에 없던 북마크 ${r.kept}개는 '이 브라우저 북마크' 폴더에 보관했습니다.\n` : "") + `이전 북마크 백업: ${r.backup}` });
+}
+ipcMain.handle("bm:replace-chrome", (e) => replaceWithChromeDialog(BrowserWindow.fromWebContents(e.sender)));
 driver.setBookmarks({ list: () => bm.flatten(), add: (title, url, folder) => bm.add(title, url, folder ? bm.ensureFolderPath(folder) : null), folders: () => bm.folders() });
 
 // ---------- 네이버 쇼핑 API 설정 ----------
@@ -639,6 +681,7 @@ function buildMenu() {
       { label: "이 페이지 북마크", accelerator: "CmdOrCtrl+D", click: shortcut("bookmark") },
       { label: "크롬 북마크·방문 기록 가져오기", click: () => importChromeWithDialog(BrowserWindow.getFocusedWindow(), "all") },
       { label: "크롬 방문 기록만 가져오기", click: () => importChromeWithDialog(BrowserWindow.getFocusedWindow(), "history") },
+      { label: "크롬 북마크와 똑같이 맞추기 (폴더 구조 그대로)…", click: () => replaceWithChromeDialog(BrowserWindow.getFocusedWindow()) },
       { label: "네이버 쇼핑 API 설정", click: () => openNaverApiSettings() },
       { label: "방문 기록 지우기", click: async () => {
         const w = BrowserWindow.getFocusedWindow();
@@ -664,6 +707,10 @@ function buildMenu() {
       { label: "새로고침", accelerator: "F5", click: shortcut("reload") },
       { type: "separator" },
       { role: "zoomIn", label: "확대" }, { role: "zoomOut", label: "축소" }, { role: "resetZoom", label: "원래 크기" },
+    ] },
+    { label: "도움말", submenu: [
+      { label: "오류 보고서 만들기", click: () => makeReport(BrowserWindow.getFocusedWindow()) },
+      { label: "기록 폴더 열기", click: () => shell.openPath(path.join(app.getPath("userData"), "logs")) },
     ] },
   ]));
 }
