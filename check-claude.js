@@ -29,6 +29,8 @@ function claudeDirs() {
 
 const tail = (file, n) => fs.readFileSync(file, "utf8").trim().split(/\r?\n/).slice(-n).map((l) => l.slice(0, 160));
 
+console.log(`\n네이버 Claude 브라우저 v${require("./package.json").version} (${__dirname})`);
+
 // 1) 설정 등록 여부
 console.log("\n[1] Claude 앱 설정 등록");
 line();

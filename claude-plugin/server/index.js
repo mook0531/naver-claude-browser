@@ -16,7 +16,16 @@ const appDataDir =
   : process.platform === "darwin" ? path.join(os.homedir(), "Library", "Application Support")
   : process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
 const INFO_PATH = path.join(appDataDir, APP_NAME, "mcp.json");
-const log = (...a) => console.error("[naver-browser]", ...a);
+// 안내·오류는 stderr(Claude 앱의 기록)와 기록 파일(logs/bridge.log)에 남긴다
+const log = (...a) => {
+  console.error("[naver-browser]", ...a);
+  try {
+    const f = path.join(path.dirname(INFO_PATH), "logs", "bridge.log");
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    try { if (fs.statSync(f).size > 512 * 1024) fs.renameSync(f, f + ".old"); } catch {}
+    fs.appendFileSync(f, `${new Date().toISOString()} ${a.join(" ")}\n`);
+  } catch {}
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // 이 연결 다리 = Claude 대화 하나. 대화마다 브라우저에서 자기 작업 탭을 갖도록 식별자를 붙여 보낸다.
 const SESSION_ID = require("crypto").randomUUID();

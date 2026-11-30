@@ -30,6 +30,8 @@ if errorlevel 1 goto fail
 
 echo.
 echo ============================================================
+for /f "usebackq delims=" %%v in (`node -p "require('./package.json').version"`) do set APPVER=%%v
+echo  Installed: Naver + Claude Browser v%APPVER%
 echo  Done. Open Claude, go to the Code tab, start a LOCAL session,
 echo  and ask: search the weather on Naver.
 echo ============================================================

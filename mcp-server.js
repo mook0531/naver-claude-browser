@@ -10,6 +10,7 @@ const { z } = require("zod");
 const b = require("./browser-driver");
 const naverApi = require("./naver-api");
 const logger = require("./logger");
+const APP_VERSION = require("./package.json").version;
 
 const DEFAULT_PORT = 39217;
 
@@ -42,7 +43,7 @@ function lockOn(key, fn) {
 
 // sid: Claude 대화(세션)마다 연결 다리가 붙여 보내는 식별자. 없으면(예전 연결 방식) 사용자가 보는 탭에서 한 번에 하나씩.
 function buildServer(onActivity, sid) {
-  const server = new McpServer({ name: "naver-browser", version: "1.0.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "naver-browser", version: APP_VERSION }, { instructions: INSTRUCTIONS });
 
   const tool = (name, description, inputSchema, label, fn, readOnly = false) =>
     server.registerTool(name, { description, inputSchema, annotations: { readOnlyHint: readOnly, openWorldHint: true } }, async (args) => {
@@ -145,6 +146,13 @@ function buildServer(onActivity, sid) {
     "사용자가 '지금 보고 있는 화면/이 페이지'를 가리키면 먼저 이 도구로 작업 대상을 사용자가 보고 있는 탭으로 바꾸세요. " +
     "(이 대화는 보통 자기 작업 탭에서 일하므로, 사용자가 다른 탭을 보고 있을 수 있습니다)", {},
     () => "👁 사용자가 보는 탭으로", () => b.useCurrentTab(), true);
+
+  tool("browser_version", "네이버 Claude 브라우저의 버전과 최근 변경 내용을 돌려줍니다. 사용자가 버전·업데이트 여부를 물으면 쓰세요.", {},
+    () => "ℹ 버전 확인", () => {
+      let notes = "";
+      try { notes = require("fs").readFileSync(require("path").join(__dirname, "CHANGELOG.md"), "utf8").split(/\n## /)[1] || ""; } catch {}
+      return `네이버 Claude 브라우저 v${APP_VERSION} (Electron ${process.versions.electron})\n\n이번 버전 변경 내용:\n## ${notes.trim()}`;
+    }, true);
 
   tool("list_tabs", "열린 탭 목록(tab_id, 제목, 주소)과 지금 보고 있는 탭을 돌려줍니다.", {},
     () => "🗂 탭 목록", () => b.listTabs(), true);

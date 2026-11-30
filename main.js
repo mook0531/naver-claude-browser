@@ -15,6 +15,17 @@ logger.setLogDir(path.join(app.getPath("userData"), "logs"));
 logger.log("INFO", `앱 시작 v${require("./package.json").version}, Electron ${process.versions.electron}, ${process.platform}`);
 process.on("uncaughtException", (e) => { logger.log("ERROR", "처리되지 않은 오류:", e); console.error(e); });
 process.on("unhandledRejection", (e) => { logger.log("ERROR", "처리되지 않은 비동기 오류:", e); });
+const APP_VERSION = require("./package.json").version;
+function showVersion(win) {
+  let notes = "";
+  try { notes = (fs.readFileSync(path.join(__dirname, "CHANGELOG.md"), "utf8").split(/\n## /)[1] || "").trim(); } catch {}
+  let plugin = "?";
+  try { plugin = JSON.parse(fs.readFileSync(path.join(__dirname, "claude-plugin", ".claude-plugin", "plugin.json"), "utf8")).version; } catch {}
+  dialog.showMessageBox(win, { type: "info", title: "버전 정보", buttons: ["확인"], noLink: true,
+    message: `네이버 Claude 브라우저 v${APP_VERSION}`,
+    detail: `Claude 플러그인: v${plugin}\nElectron ${process.versions.electron} (Chromium ${process.versions.chrome})\n설치 위치: ${__dirname}\n\n이번 버전 변경 내용 — ${notes}` });
+}
+ipcMain.handle("app:version", () => APP_VERSION);
 async function makeReport(win) {
   const tabs = typeof tabMap !== "undefined" ? tabMap.size : 0, ws = typeof wins !== "undefined" ? wins.size : 0;
   const text = logger.buildReport({ appVersion: require("./package.json").version, extra: { ...reportExtras(app.getPath("userData")), "열린 창/탭": `${ws}개 / ${tabs}개` } });
@@ -751,6 +762,8 @@ function buildMenu() {
       { role: "zoomIn", label: "확대" }, { role: "zoomOut", label: "축소" }, { role: "resetZoom", label: "원래 크기" },
     ] },
     { label: "도움말", submenu: [
+      { label: "버전 정보", click: () => showVersion(BrowserWindow.getFocusedWindow()) },
+      { type: "separator" },
       { label: "오류 보고서 만들기", click: () => makeReport(BrowserWindow.getFocusedWindow()) },
       { label: "기록 폴더 열기", click: () => shell.openPath(path.join(app.getPath("userData"), "logs")) },
     ] },

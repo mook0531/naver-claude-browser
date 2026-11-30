@@ -72,6 +72,8 @@ Claude가 쓸 수 있는 도구: `naver_search`, `navigate`, `get_page_text`, `r
 
 **주소창 자동완성**: 글자를 치면 북마크(★)와 방문 기록(🕘)에서 맞는 페이지를 추천하고, 주소 앞부분이 맞으면 크롬처럼 나머지를 미리 채웁니다(한글 조합 중에는 채우지 않음). ↑/↓로 고르고 Enter, Esc로 닫기. 방문 기록은 이 PC의 `history.json`에만 저장되며 Alt → 파일 → **방문 기록 지우기**로 지웁니다.
 
+**버전 확인**: 창 제목, Alt → 도움말 → **버전 정보**, `설치(Windows).bat` 마지막 화면, `연결확인(Windows).bat`에 표시됩니다. 버전별 변경 내용은 `CHANGELOG.md`.
+
 **오류 보고서**: 문제가 생기면 Alt → 도움말 → **오류 보고서 만들기**(브라우저가 안 켜지면 `오류보고서(Windows).bat`). 바탕화면에 생긴 txt 파일을 보내 주세요. 오류는 사용자 데이터 폴더의 `logs/app.log`, `logs/bridge.log`에 기록되며 API 키·토큰은 가려집니다.
 
 **단축키**: Ctrl+T 새 탭, Ctrl+W 탭 닫기, Ctrl+N 새 창, Ctrl+Tab 탭 전환, Ctrl+D 북마크, Ctrl+Shift+B 북마크 막대, Ctrl+Shift+L 대화창, F5 새로고침. 메뉴 막대는 Alt를 누르면 보입니다.

@@ -4,8 +4,10 @@ const MAX_CHARS = 200000; // 한 번에 보낼 페이지 텍스트 상한
 const HOME = "https://www.naver.com";
 const params = new URLSearchParams(location.search);
 const WIN_NO = params.get("win") || "1";
-const BASE_TITLE = "네이버 + Claude 브라우저" + (WIN_NO !== "1" ? ` · 창 ${WIN_NO}` : "");
+let BASE_TITLE = "네이버 + Claude 브라우저" + (WIN_NO !== "1" ? ` · 창 ${WIN_NO}` : "");
 document.title = BASE_TITLE;
+// 창 제목에 버전 표시 (어떤 버전이 깔렸는지 바로 보이게)
+window.api.version().then((v) => { BASE_TITLE = `네이버 + Claude 브라우저 v${v}` + (WIN_NO !== "1" ? ` · 창 ${WIN_NO}` : ""); if (!document.title.startsWith("🤖")) document.title = BASE_TITLE; });
 
 // ---------- 탭 ----------
 // 페이지는 main 프로세스가 탭마다 WebContentsView로 띄운다. 여기서는 탭 막대를 그리고, 페이지 자리의 위치를 알려준다.

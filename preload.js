@@ -58,6 +58,7 @@ contextBridge.exposeInMainWorld("api", {
     exportKeyFile: () => ipcRenderer.invoke("naverapi:export"),
   },
   newWindow: () => ipcRenderer.send("win:new"),
+  version: () => ipcRenderer.invoke("app:version"),
   onFocusAddress: (cb) => ipcRenderer.on("ui:focus-address", () => cb()),
   onTabsShortcut: (cb) => ipcRenderer.on("tabs:shortcut", (_e, key) => cb(key)),
   onMcpActivity: (cb) => ipcRenderer.on("mcp:activity", (_e, label) => cb(label)),
