@@ -1,5 +1,5 @@
 // 메인 프로세스: 창 생성, API 키 보관, Claude 호출
-const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, screen, dialog, Menu, shell } = require("electron");
+const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, screen, dialog, Menu, shell, clipboard, webContents } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const Anthropic = require("@anthropic-ai/sdk");
@@ -8,6 +8,8 @@ const { startMcpServer } = require("./mcp-server");
 const naverApi = require("./naver-api");
 const logger = require("./logger");
 const { reportExtras, writeReport } = require("./report-common");
+const { pathToFileURL } = require("url");
+const { createPasswordStore } = require("./passwords");
 
 // ---------- 오류 기록 ----------
 // 처리되지 않은 오류는 오류 창을 계속 띄우는 대신 기록 파일(사용자 데이터 폴더/logs/app.log)에 남긴다
@@ -73,7 +75,24 @@ const wins = new Map(); // BrowserWindow.id -> { win, no, activeTab, order: [tab
 let winSeq = 0;
 const HOME = "https://www.naver.com/";
 
-function createWindow(url, { background = false } = {}) {
+// ---------- 내부 화면 (크롬의 chrome://newtab, chrome://history 같은 것) ----------
+// 주소창에는 browser://이름 으로 보이고, 실제로는 앱 폴더 pages/이름.html 을 연다
+const PAGES_BASE = pathToFileURL(path.join(__dirname, "pages") + path.sep).href;
+const INTERNAL = ["newtab", "history", "downloads", "passwords"];
+const NEWTAB = "browser://newtab";
+function realUrl(u) {
+  const m = /^browser:\/\/([a-z]+)\/?(.*)$/i.exec(u || "");
+  if (m && INTERNAL.includes(m[1].toLowerCase())) return PAGES_BASE + m[1].toLowerCase() + ".html" + (m[2] && m[2].startsWith("?") ? m[2] : "");
+  return u;
+}
+function displayUrl(u) {
+  if (u && u.startsWith(PAGES_BASE)) { const m = /^([a-z]+)\.html(\?.*)?/i.exec(u.slice(PAGES_BASE.length)); if (m) return "browser://" + m[1] + (m[2] || ""); }
+  return u;
+}
+const TAB_PRELOAD = path.join(__dirname, "tab-preload.js");
+const TAB_PREFS = { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: TAB_PRELOAD };
+
+function createWindow(url, { background = false, adoptTab = null, at = null } = {}) {
   // 일반 크롬처럼 보이도록 UA에서 Electron 표시 제거 (네이버가 PC 화면을 주도록)
   const ua = session.defaultSession.getUserAgent().replace(/\s?Electron\/\S+/, "").replace(/\s?naver-claude-browser\/\S+/, "");
   session.defaultSession.setUserAgent(ua);
@@ -82,11 +101,13 @@ function createWindow(url, { background = false } = {}) {
   const wa = screen.getPrimaryDisplay().workArea;
   const width = Math.max(800, Math.round(wa.width / 2));
   const shift = (wins.size % 6) * 32;
+  const src = adoptTab && tabMap.get(adoptTab) && wins.get(tabMap.get(adoptTab).winId);
+  const sb = src && src.win.getBounds();
   const win = new BrowserWindow({
-    x: wa.x + wa.width - width - shift,
-    y: wa.y + shift,
-    width,
-    height: wa.height - shift,
+    x: at ? Math.round(at.x - 120) : wa.x + wa.width - width - shift,
+    y: at ? Math.round(at.y - 20) : wa.y + shift,
+    width: sb ? sb.width : width,
+    height: sb ? sb.height : wa.height - shift,
     show: !background, // Claude가 여는 창은 사용자의 작업을 가로채지 않게 포커스 없이 띄운다
     title: "네이버 + Claude 브라우저",
     autoHideMenuBar: true, // 메뉴 막대는 숨기고(Alt로 표시) 단축키만 사용
@@ -114,7 +135,8 @@ function createWindow(url, { background = false } = {}) {
   win.webContents.on("console-message", (ev) => { if (ev.level === "error") logger.log("UI", `창 ${info.no}: ${ev.message} (${String(ev.sourceId).split("/").pop()}:${ev.lineNumber})`); });
   win.webContents.on("render-process-gone", (_e, d) => logger.log("ERROR", `창 ${info.no} 화면이 멈춤:`, d.reason));
   win.loadFile(path.join(__dirname, "index.html"), { query: { win: String(info.no) } });
-  createTab(info, url || HOME, { activate: true, focus: background ? "none" : "page" }); // 첫 탭은 바로 만든다
+  if (adoptTab && tabMap.has(adoptTab)) moveTab(adoptTab, info, 0); // 탭을 끌어내 만든 창
+  else createTab(info, url || HOME, { activate: true, focus: background ? "none" : "page" }); // 첫 탭은 바로 만든다
   if (background) win.showInactive();
   return info;
 }
@@ -221,7 +243,8 @@ function tabState(info) {
     tabs: info.order.map((id) => {
       const t = tabMap.get(id);
       if (!t || t.wc.isDestroyed()) return { id, title: "", url: "" };
-      return { id, title: t.wc.getTitle(), url: t.wc.getURL(), loading: t.wc.isLoading(),
+      return { id, title: t.wc.getTitle(), url: displayUrl(t.wc.getURL()), loading: t.wc.isLoading(), favicon: t.favicon || "",
+        zoom: Math.round(t.wc.getZoomFactor() * 100), audible: t.wc.isCurrentlyAudible(), muted: t.wc.isAudioMuted(),
         canGoBack: t.wc.navigationHistory.canGoBack(), canGoForward: t.wc.navigationHistory.canGoForward() };
     }),
   };
@@ -232,6 +255,7 @@ const pushState = (info) => sendTo(info, "tabs:state", tabState(info));
 function layout(info) {
   const t = tabMap.get(info.activeTab);
   if (!t) return;
+  if (info.htmlFull === info.activeTab) { const [w, h] = info.win.getContentSize(); t.view.setBounds({ x: 0, y: 0, width: w, height: h }); return; } // 동영상 전체 화면
   const z = info.win.webContents.getZoomFactor();
   const b = info.bounds;
   t.view.setBounds({ x: Math.round(b.x * z), y: Math.round(b.y * z), width: Math.max(0, Math.round(b.width * z)), height: Math.max(0, Math.round(b.height * z)) });
@@ -250,7 +274,7 @@ function popupDecision(info, { url: u, disposition, features }, nextIndex, opene
       overrideBrowserWindowOptions: {
         autoHideMenuBar: true,
         icon: path.join(__dirname, "assets", process.platform === "win32" ? "icon.ico" : "icon.png"),
-        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+        webPreferences: TAB_PREFS,
       },
     };
   }
@@ -270,12 +294,16 @@ function setupPopupWindow(child, info) {
   pwc.setWindowOpenHandler((d) => {
     if (/^https?:/i.test(d.url || "") && routeShopping(d.url, pwc)) return { action: "deny" };
     if (!allowedPopupUrl(d.url)) return { action: "deny" };
-    if (d.disposition === "new-window" && d.features) return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true } };
+    if (d.disposition === "new-window" && d.features) return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: TAB_PREFS } };
     return popupDecision(info, d, () => info.order.length, pwc); // 탭으로 열 것은 원래 창의 탭으로
   });
   pwc.on("will-navigate", (e) => { if (routeShopping(e.url, pwc)) e.preventDefault(); });
   pwc.on("did-create-window", (c) => setupPopupWindow(c, info));
   pwc.on("render-process-gone", (_e, d) => logger.log("ERROR", "팝업 창이 멈춤:", d.reason));
+  // 로그인 팝업: 로그인 후 이동하거나 창이 닫히면 비밀번호 저장을 묻는다
+  pwc.on("did-navigate", () => askSavePassword(pwc, info.win));
+  pwc.on("destroyed", () => askSavePassword(pwc, info.win));
+  pwc.on("context-menu", (_e, p) => showContextMenu(info, pwc, p, child));
 }
 
 // adopt: 페이지가 window.open으로 연 새 탭이면 Electron이 준 options (원래 페이지와의 연결 window.opener 유지)
@@ -283,9 +311,11 @@ function createTab(info, url = HOME, { activate = true, focus = "page", index, a
   const id = "tab-" + (++tabSeq);
   const view = adopt
     ? new WebContentsView({ webContents: adopt.webContents, webPreferences: adopt.webPreferences })
-    : new WebContentsView({ webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
+    : new WebContentsView({ webPreferences: TAB_PREFS });
   const wc = view.webContents;
   tabMap.set(id, { view, wc, winId: info.win.id });
+  // 탭은 다른 창으로 옮겨질 수 있으므로(탭 끌어내기) 항상 지금 속한 창을 쓴다
+  const cur = () => { const t = tabMap.get(id); return (t && wins.get(t.winId)) || info; };
   if (typeof index === "number") info.order.splice(index, 0, id); else info.order.push(id);
   view.setVisible(false);
   info.win.contentView.addChildView(view);
@@ -294,8 +324,8 @@ function createTab(info, url = HOME, { activate = true, focus = "page", index, a
   //  - 크기를 정해 여는 팝업(window.open(url, name, "width=...")): 진짜 팝업 창 (로그인·우편번호·결제 창 등)
   //  - target=_blank 링크, Ctrl+클릭, 크기 없는 window.open: 같은 창의 새 탭 (원래 페이지와의 연결 유지)
   //  - Shift+클릭: 새 브라우저 창
-  wc.setWindowOpenHandler((d) => popupDecision(info, d, () => info.order.indexOf(id) + 1, wc));
-  wc.on("did-create-window", (child) => setupPopupWindow(child, info));
+  wc.setWindowOpenHandler((d) => popupDecision(cur(), d, () => cur().order.indexOf(id) + 1, wc));
+  wc.on("did-create-window", (child) => setupPopupWindow(child, cur()));
   // 페이지 안 링크·자동 이동이 네이버 쇼핑으로 가면: 지금 페이지는 그대로 두고 크롬에서 연다
   wc.on("will-navigate", (e) => { if (routeShopping(e.url, wc)) e.preventDefault(); });
   wc.on("will-redirect", (e) => { if (routeShopping(e.url, wc)) e.preventDefault(); });
@@ -304,17 +334,29 @@ function createTab(info, url = HOME, { activate = true, focus = "page", index, a
     if (isMain && code === -20 && isShoppingUrl(failedUrl) && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
   });
   for (const ev of ["page-title-updated", "did-navigate", "did-navigate-in-page", "did-start-loading", "did-stop-loading"]) {
-    wc.on(ev, () => pushState(info));
+    wc.on(ev, () => pushState(cur()));
   }
+  wc.on("did-navigate", () => { tabMap.get(id) && (tabMap.get(id).favicon = ""); askSavePassword(wc, cur().win); });
+  wc.on("did-navigate-in-page", (_e, _u, isMain) => { if (isMain) askSavePassword(wc, cur().win); });
+  wc.on("page-favicon-updated", (_e, icons) => { const t = tabMap.get(id); if (t && icons && icons[0]) { t.favicon = icons[0]; pushState(cur()); } });
+  wc.on("audio-state-changed", () => pushState(cur()));
+  // 페이지 찾기 결과 (Ctrl+F)
+  wc.on("found-in-page", (_e, r) => { if (cur().activeTab === id) sendTo(cur(), "find:result", { active: r.activeMatchOrdinal, total: r.matches }); });
+  // Ctrl+마우스 휠 확대/축소
+  wc.on("zoom-changed", (_e, dir) => zoomStep(wc, dir === "in" ? 1 : -1));
+  wc.on("context-menu", (_e, p) => showContextMenu(cur(), wc, p));
+  // 동영상 전체 화면: 페이지가 창 전체를 덮게
+  wc.on("enter-html-full-screen", () => { const i = cur(); i.htmlFull = id; i.win.setFullScreen(true); sendTo(i, "ui:html-full", true); setTimeout(() => layout(i), 300); });
+  wc.on("leave-html-full-screen", () => { const i = cur(); i.htmlFull = null; i.win.setFullScreen(false); sendTo(i, "ui:html-full", false); setTimeout(() => layout(i), 300); });
   // 방문 기록 (주소창 자동완성용)
   wc.on("did-navigate", (_e, u) => recordVisit(u, ""));
   // 사이트 아이콘 (북마크 막대·메뉴용): 사이트(origin)별로 실제 아이콘 주소를 기억
   wc.on("page-favicon-updated", (_e, icons) => { try { if (icons && icons[0]) rememberFavicon(new URL(wc.getURL()).origin, icons[0]); } catch {} });
   wc.on("page-title-updated", (_e, title) => recordVisit(wc.getURL(), title, false));
   // 페이지 안 Ctrl+클릭 등으로 생긴 포커스 이동 시 Claude 대상도 맞춘다
-  wc.on("focus", () => { if (info.activeTab === id) setGlobalActive(id); });
+  wc.on("focus", () => { if (cur().activeTab === id) setGlobalActive(id); });
   wc.on("render-process-gone", (_e, d) => logger.log("ERROR", `${id} 페이지가 멈춤:`, d.reason, wc.getURL()));
-  if (!adopt) wc.loadURL(url).catch(() => {}); // window.open으로 연 탭은 페이지가 직접 주소를 연다
+  if (!adopt) wc.loadURL(realUrl(url)).catch(() => {}); // window.open으로 연 탭은 페이지가 직접 주소를 연다
 
   if (activate || !info.activeTab) activateTab(info, id, { focus });
   else pushState(info);
@@ -339,6 +381,7 @@ function closeTab(info, id) {
   const t = tabMap.get(id);
   if (!t) return;
   const i = info.order.indexOf(id);
+  if (!t.wc.isDestroyed() && t.wc.getURL()) { closedTabs.push({ url: displayUrl(t.wc.getURL()), winId: info.win.id, index: i }); if (closedTabs.length > 25) closedTabs.shift(); }
   info.order.splice(i, 1);
   tabMap.delete(id);
   try { info.win.contentView.removeChildView(t.view); } catch {}
@@ -346,6 +389,43 @@ function closeTab(info, id) {
   if (!info.order.length) { info.win.close(); return; } // 마지막 탭을 닫으면 그 창을 닫는다
   if (info.activeTab === id) activateTab(info, info.order[i] || info.order[i - 1]);
   else pushState(info);
+}
+
+const closedTabs = []; // 최근에 닫은 탭 (Ctrl+Shift+T로 다시 열기)
+function reopenClosedTab(info) {
+  const c = closedTabs.pop();
+  if (!c) return;
+  const target = wins.get(c.winId) || info;
+  createTab(target, c.url, { index: Math.min(c.index, target.order.length) });
+  target.win.focus();
+}
+
+// 탭을 다른 창(또는 같은 창의 다른 위치)으로 옮긴다
+function moveTab(id, target, index) {
+  const t = tabMap.get(id);
+  if (!t) return;
+  const src = wins.get(t.winId);
+  if (src === target) {
+    const o = src.order, from = o.indexOf(id);
+    o.splice(from, 1);
+    o.splice(Math.max(0, Math.min(index, o.length)), 0, id);
+    return pushState(src);
+  }
+  if (src) {
+    const i = src.order.indexOf(id);
+    src.order.splice(i, 1);
+    try { src.win.contentView.removeChildView(t.view); } catch {}
+    if (src.htmlFull === id) src.htmlFull = null;
+  }
+  t.winId = target.win.id;
+  target.order.splice(Math.max(0, Math.min(index, target.order.length)), 0, id);
+  target.win.contentView.addChildView(t.view);
+  activateTab(target, id);
+  if (src) {
+    if (!src.order.length) src.win.close();
+    else if (src.activeTab === id) activateTab(src, src.order[0]);
+    else pushState(src);
+  }
 }
 
 function cycleTab(info, step) {
@@ -361,6 +441,65 @@ ipcMain.handle("tabs:get", (e) => { const info = winOf(e.sender); return info ? 
 ipcMain.on("tabs:create", (e, url, opts) => { const info = winOf(e.sender); if (info) createTab(info, url || HOME, opts || {}); });
 ipcMain.on("tabs:activate", (e, id) => { const info = winOf(e.sender); if (info) activateTab(info, id); });
 ipcMain.on("tabs:close", (e, id) => { const info = winOf(e.sender); if (info) closeTab(info, id || info.activeTab); });
+ipcMain.on("tabs:move", (e, id, index) => { const info = winOf(e.sender); if (info && tabMap.has(id)) moveTab(id, info, index); });
+// 탭을 창 밖으로 끌어내면 새 창으로 (탭이 하나뿐이면 창만 옮긴다)
+ipcMain.on("tabs:detach", (e, id, x, y) => {
+  const info = winOf(e.sender);
+  if (!info || !tabMap.has(id)) return;
+  if (info.order.length === 1) { const b = info.win.getBounds(); info.win.setPosition(Math.round(x - 120), Math.round(y - 20)); return void b; }
+  createWindow(null, { adoptTab: id, at: { x, y } });
+});
+// 탭 소리 끄기/켜기
+ipcMain.on("tabs:mute", (e, id) => { const t = tabMap.get(id); if (t && !t.wc.isDestroyed()) { t.wc.setAudioMuted(!t.wc.isAudioMuted()); pushState(winOf(e.sender)); } });
+ipcMain.on("tabs:menu", (e, id) => { const info = winOf(e.sender); if (info && tabMap.has(id)) showTabMenu(info, id); });
+// 페이지에서 찾기 (Ctrl+F)
+ipcMain.on("find:start", (e, text, opts) => { const wc = activeWc(winOf(e.sender)); if (wc && text) wc.findInPage(String(text), { forward: opts && opts.forward !== false, findNext: !!(opts && opts.findNext) }); });
+ipcMain.on("find:stop", (e) => { const wc = activeWc(winOf(e.sender)); if (wc) wc.stopFindInPage("keepSelection"); });
+ipcMain.on("ui:command", (e, key) => { const info = winOf(e.sender); if (info) { if (key === "new") createTab(info, NEWTAB, { focus: "address" }); else pageCommand(info, key); } });
+// 오른쪽 위 ⋮ 메뉴 (크롬의 메뉴와 같은 구성)
+ipcMain.on("ui:app-menu", (e, x, y) => {
+  const info = winOf(e.sender);
+  if (!info) return;
+  const wc = activeWc(info), z = wc ? Math.round(wc.getZoomFactor() * 100) : 100;
+  const cmd = (k) => () => pageCommand(info, k);
+  Menu.buildFromTemplate([
+    { label: "새 탭", accelerator: "CmdOrCtrl+T", click: () => createTab(info, NEWTAB, { focus: "address" }) },
+    { label: "새 창", accelerator: "CmdOrCtrl+N", click: () => createWindow() },
+    { type: "separator" },
+    { label: "비밀번호 관리자", click: cmd("passwords") },
+    { label: "방문 기록", accelerator: "CmdOrCtrl+H", click: cmd("history") },
+    { label: "다운로드", accelerator: "CmdOrCtrl+J", click: cmd("downloads") },
+    { label: "닫은 탭 다시 열기", accelerator: "CmdOrCtrl+Shift+T", enabled: closedTabs.length > 0, click: () => reopenClosedTab(info) },
+    { type: "separator" },
+    { label: `확대/축소: ${z}%`, submenu: [
+      { label: "확대 (+)", accelerator: "CmdOrCtrl+=", click: cmd("zoomin") },
+      { label: "축소 (−)", accelerator: "CmdOrCtrl+-", click: cmd("zoomout") },
+      { label: "원래 크기 (100%)", accelerator: "CmdOrCtrl+0", click: cmd("zoomreset") },
+      { label: "전체 화면", accelerator: "F11", click: cmd("fullscreen") },
+    ] },
+    { type: "separator" },
+    { label: "인쇄...", accelerator: "CmdOrCtrl+P", click: cmd("print") },
+    { label: "찾기...", accelerator: "CmdOrCtrl+F", click: cmd("find") },
+    { label: "다른 이름으로 페이지 저장...", accelerator: "CmdOrCtrl+S", click: cmd("save") },
+    { label: "이 페이지를 크롬(기본 브라우저)에서 열기", accelerator: "CmdOrCtrl+Shift+O", click: () => { if (wc && /^https?:/i.test(wc.getURL())) shell.openExternal(wc.getURL()); } },
+    { label: "도구 더보기", submenu: [
+      { label: "페이지 소스 보기", accelerator: "CmdOrCtrl+U", click: cmd("source") },
+      { label: "개발자 도구", accelerator: "F12", click: cmd("devtools") },
+      { type: "separator" },
+      { label: "크롬 북마크·방문 기록 가져오기", click: () => importChromeWithDialog(info.win, "all") },
+      { label: "네이버 쇼핑 API 설정", click: () => openNaverApiSettings() },
+    ] },
+    { type: "separator" },
+    { label: "도움말", submenu: [
+      { label: "버전 정보", click: () => showVersion(info.win) },
+      { label: "오류 보고서 만들기", click: () => makeReport(info.win) },
+      { label: "기록 폴더 열기", click: () => shell.openPath(path.join(app.getPath("userData"), "logs")) },
+    ] },
+    { type: "separator" },
+    { label: "종료", click: () => app.quit() },
+  ]).popup({ window: info.win, x: Math.round(x), y: Math.round(y) });
+});
+ipcMain.on("zoom", (e, dir) => { const wc = activeWc(winOf(e.sender)); if (wc) zoomStep(wc, dir); });
 ipcMain.on("tabs:bounds", (e, b) => { const info = winOf(e.sender); if (info && b) { info.bounds = b; layout(info); } });
 ipcMain.on("nav", (e, op, arg) => {
   const info = winOf(e.sender), wc = activeWc(info);
@@ -370,6 +509,9 @@ ipcMain.on("nav", (e, op, arg) => {
   else if (op === "forward") { if (h.canGoForward()) h.goForward(); }
   else if (op === "reload") wc.reload();
   else if (op === "home") wc.loadURL(HOME).catch(() => {});
+  else if (op === "stop") wc.stop();
+  else if (op === "focus") { /* 페이지로 커서만 */ }
+  else if (op === "load" && /^browser:\/\//i.test(arg || "")) wc.loadURL(realUrl(arg)).catch(() => {});
   else if (op === "load" && /^https?:/i.test(arg || "")) { if (!routeShopping(arg, wc)) wc.loadURL(arg).catch(() => {}); }
   if (op !== "reload") wc.focus(); // 이동 후에는 페이지에서 바로 입력·스크롤할 수 있게
 });
@@ -763,7 +905,11 @@ function shortcut(key) {
   return () => {
     const w = BrowserWindow.getFocusedWindow(); const info = w && wins.get(w.id);
     if (!info) return;
-    if (key === "new") createTab(info, HOME, { focus: "address" });
+    if (key === "new") createTab(info, NEWTAB, { focus: "address" });
+    else if (key === "reopen") reopenClosedTab(info);
+    else if (key === "address") { info.win.webContents.focus(); sendTo(info, "ui:focus-address"); }
+    else if (/^tab[1-9]$/.test(key)) { const n = Number(key.slice(3)); const tid = n === 9 ? info.order[info.order.length - 1] : info.order[n - 1]; if (tid) activateTab(info, tid); }
+    else if (["back", "forward", "stop", "hardreload", "zoomin", "zoomout", "zoomreset", "print", "save", "source", "devtools", "find", "history", "downloads", "passwords", "fullscreen"].includes(key)) pageCommand(info, key);
     else if (key === "close") closeTab(info, info.activeTab);
     else if (key === "next") cycleTab(info, 1);
     else if (key === "prev") cycleTab(info, -1);
@@ -778,7 +924,17 @@ function buildMenu() {
       { label: "새 탭", accelerator: "CmdOrCtrl+T", click: shortcut("new") },
       { label: "새 창", accelerator: "CmdOrCtrl+N", click: () => createWindow() },
       { label: "탭 닫기", accelerator: "CmdOrCtrl+W", click: shortcut("close") },
+      { label: "탭 닫기", accelerator: "CmdOrCtrl+F4", click: shortcut("close"), visible: false },
+      { label: "닫은 탭 다시 열기", accelerator: "CmdOrCtrl+Shift+T", click: shortcut("reopen") },
       { label: "이 페이지 북마크", accelerator: "CmdOrCtrl+D", click: shortcut("bookmark") },
+      { type: "separator" },
+      { label: "다른 이름으로 페이지 저장...", accelerator: "CmdOrCtrl+S", click: shortcut("save") },
+      { label: "인쇄...", accelerator: "CmdOrCtrl+P", click: shortcut("print") },
+      { type: "separator" },
+      { label: "방문 기록", accelerator: "CmdOrCtrl+H", click: shortcut("history") },
+      { label: "다운로드", accelerator: "CmdOrCtrl+J", click: shortcut("downloads") },
+      { label: "비밀번호 관리자", click: shortcut("passwords") },
+      { type: "separator" },
       { label: "크롬 북마크·방문 기록 가져오기", click: () => importChromeWithDialog(BrowserWindow.getFocusedWindow(), "all") },
       { label: "크롬 방문 기록만 가져오기", click: () => importChromeWithDialog(BrowserWindow.getFocusedWindow(), "history") },
       { label: "크롬 북마크와 똑같이 맞추기 (폴더 구조 그대로)…", click: () => replaceWithChromeDialog(BrowserWindow.getFocusedWindow()) },
@@ -799,6 +955,12 @@ function buildMenu() {
     { label: "편집", submenu: [
       { role: "undo", label: "실행 취소" }, { role: "redo", label: "다시 실행" }, { type: "separator" },
       { role: "cut", label: "잘라내기" }, { role: "copy", label: "복사" }, { role: "paste", label: "붙여넣기" }, { role: "selectAll", label: "모두 선택" },
+      { type: "separator" },
+      { label: "페이지에서 찾기", accelerator: "CmdOrCtrl+F", click: shortcut("find") },
+      { label: "다음 찾기", accelerator: "F3", click: shortcut("find") },
+      { label: "주소창으로", accelerator: "CmdOrCtrl+L", click: shortcut("address") },
+      { label: "주소창으로", accelerator: "Alt+D", click: shortcut("address"), visible: false },
+      { label: "주소창으로", accelerator: "F6", click: shortcut("address"), visible: false },
     ] },
     { label: "보기", submenu: [
       { label: "다음 탭", accelerator: "Ctrl+Tab", click: shortcut("next") },
@@ -806,8 +968,25 @@ function buildMenu() {
       { label: "대화창 열기/접기", accelerator: "CmdOrCtrl+Shift+L", click: shortcut("panel") },
       { label: "북마크 막대 표시/숨기기", accelerator: "CmdOrCtrl+Shift+B", click: shortcut("bookmarkbar") },
       { label: "새로고침", accelerator: "F5", click: shortcut("reload") },
+      { label: "새로고침", accelerator: "CmdOrCtrl+R", click: shortcut("reload"), visible: false },
+      { label: "강력 새로고침 (캐시 무시)", accelerator: "CmdOrCtrl+Shift+R", click: shortcut("hardreload") },
+      { label: "강력 새로고침", accelerator: "CmdOrCtrl+F5", click: shortcut("hardreload"), visible: false },
+      { label: "뒤로", accelerator: "Alt+Left", click: shortcut("back") },
+      { label: "앞으로", accelerator: "Alt+Right", click: shortcut("forward") },
       { type: "separator" },
-      { role: "zoomIn", label: "확대" }, { role: "zoomOut", label: "축소" }, { role: "resetZoom", label: "원래 크기" },
+      { label: "확대", accelerator: "CmdOrCtrl+=", click: shortcut("zoomin") },
+      { label: "확대", accelerator: "CmdOrCtrl+Plus", click: shortcut("zoomin"), visible: false },
+      { label: "확대", accelerator: "CmdOrCtrl+numadd", click: shortcut("zoomin"), visible: false },
+      { label: "축소", accelerator: "CmdOrCtrl+-", click: shortcut("zoomout") },
+      { label: "축소", accelerator: "CmdOrCtrl+numsub", click: shortcut("zoomout"), visible: false },
+      { label: "원래 크기", accelerator: "CmdOrCtrl+0", click: shortcut("zoomreset") },
+      { label: "원래 크기", accelerator: "CmdOrCtrl+num0", click: shortcut("zoomreset"), visible: false },
+      { label: "전체 화면", accelerator: "F11", click: shortcut("fullscreen") },
+      { type: "separator" },
+      ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ label: n === 9 ? "마지막 탭" : `${n}번째 탭`, accelerator: `CmdOrCtrl+${n}`, click: shortcut("tab" + n), visible: false })),
+      { label: "페이지 소스 보기", accelerator: "CmdOrCtrl+U", click: shortcut("source") },
+      { label: "개발자 도구", accelerator: "F12", click: shortcut("devtools") },
+      { label: "개발자 도구", accelerator: "CmdOrCtrl+Shift+I", click: shortcut("devtools"), visible: false },
     ] },
     { label: "도움말", submenu: [
       { label: "버전 정보", click: () => showVersion(BrowserWindow.getFocusedWindow()) },
@@ -817,6 +996,294 @@ function buildMenu() {
     ] },
   ]));
 }
+
+// ---------- 크롬과 같은 페이지 기능: 확대/축소, 인쇄, 저장, 소스 보기, 내부 화면 ----------
+const ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
+function zoomStep(wc, dir) {
+  if (!wc || wc.isDestroyed()) return;
+  const z = wc.getZoomFactor();
+  const n = dir === 0 ? 1 : dir > 0 ? (ZOOMS.find((x) => x > z + 0.001) || 5) : ([...ZOOMS].reverse().find((x) => x < z - 0.001) || 0.25);
+  wc.setZoomFactor(n);
+  const id = tabIdOfWc(wc), t = id && tabMap.get(id);
+  if (t) setTimeout(() => { for (const w of allWins()) pushState(w); }, 50); // 같은 사이트의 다른 탭도 같이 바뀜(크롬과 같음)
+}
+const tabIdOfWc = (wc) => { for (const [id, t] of tabMap) if (t.wc === wc) return id; return null; };
+
+// 내부 화면 열기: 이미 열린 탭이 있으면 그 탭으로 (크롬처럼)
+function openInternal(info, name) {
+  const target = PAGES_BASE + name + ".html";
+  for (const id of info.order) { const t = tabMap.get(id); if (t && !t.wc.isDestroyed() && t.wc.getURL().startsWith(target)) { activateTab(info, id); t.wc.reload(); return; } }
+  createTab(info, "browser://" + name, { index: info.order.indexOf(info.activeTab) + 1 });
+}
+
+async function savePageAs(info, wc) {
+  const name = (wc.getTitle() || "page").replace(/[\\/:*?"<>|]/g, "_").slice(0, 80);
+  const { canceled, filePath } = await dialog.showSaveDialog(info.win, { title: "다른 이름으로 페이지 저장", defaultPath: path.join(app.getPath("downloads"), name + ".html"),
+    filters: [{ name: "웹페이지, 전체", extensions: ["html"] }, { name: "웹페이지, HTML만", extensions: ["htm"] }] });
+  if (canceled || !filePath) return;
+  try { await wc.savePage(filePath, /\.htm$/i.test(filePath) ? "HTMLOnly" : "HTMLComplete"); sendTo(info, "ui:notice", "💾 페이지를 저장했습니다: " + path.basename(filePath)); }
+  catch (e) { sendTo(info, "ui:notice", "페이지를 저장하지 못했습니다: " + e.message); }
+}
+
+function pageCommand(info, key) {
+  const wc = activeWc(info);
+  if (key === "history" || key === "downloads" || key === "passwords") return openInternal(info, key);
+  if (key === "fullscreen") return info.win.setFullScreen(!info.win.isFullScreen());
+  if (key === "find") return sendTo(info, "ui:find");
+  if (!wc) return;
+  const h = wc.navigationHistory;
+  if (key === "back") { if (h.canGoBack()) h.goBack(); }
+  else if (key === "forward") { if (h.canGoForward()) h.goForward(); }
+  else if (key === "stop") wc.stop();
+  else if (key === "hardreload") wc.reloadIgnoringCache();
+  else if (key === "zoomin") zoomStep(wc, 1);
+  else if (key === "zoomout") zoomStep(wc, -1);
+  else if (key === "zoomreset") zoomStep(wc, 0);
+  else if (key === "print") wc.print({}, () => {});
+  else if (key === "save") savePageAs(info, wc);
+  else if (key === "source") { const u = wc.getURL(); if (/^https?:/i.test(u)) createTab(info, "view-source:" + u, { index: info.order.indexOf(info.activeTab) + 1 }); }
+  else if (key === "devtools") wc.toggleDevTools();
+}
+
+// ---------- 마우스 오른쪽 버튼 메뉴 (크롬과 같은 항목) ----------
+const naverSearchUrl = (q) => "https://search.naver.com/search.naver?query=" + encodeURIComponent(q);
+let saveAsNext = new Set(); // "다른 이름으로 저장"을 고른 다운로드는 저장 위치를 묻는다
+function showContextMenu(info, wc, p, popupWin) {
+  const items = [];
+  const sep = () => { if (items.length && items[items.length - 1].type !== "separator") items.push({ type: "separator" }); };
+  const openTab = (u, activate = false) => { if (!routeShopping(u, wc)) createTab(info, u, { activate, index: info.order.indexOf(info.activeTab) + 1 }); };
+  const http = (u) => /^https?:/i.test(u || "");
+  if (http(p.linkURL)) {
+    items.push({ label: "새 탭에서 링크 열기", click: () => openTab(p.linkURL) });
+    items.push({ label: "새 창에서 링크 열기", click: () => { if (!routeShopping(p.linkURL, wc)) createWindow(p.linkURL); } });
+    items.push({ label: "링크를 크롬(기본 브라우저)에서 열기", click: () => shell.openExternal(p.linkURL) });
+    sep();
+    items.push({ label: "다른 이름으로 링크 저장...", click: () => { saveAsNext.add(p.linkURL); wc.downloadURL(p.linkURL); } });
+    items.push({ label: "링크 주소 복사", click: () => clipboard.writeText(p.linkURL) });
+    sep();
+  }
+  if (p.mediaType === "image" && p.srcURL) {
+    items.push({ label: "새 탭에서 이미지 열기", click: () => openTab(p.srcURL) });
+    items.push({ label: "다른 이름으로 이미지 저장...", click: () => { saveAsNext.add(p.srcURL); wc.downloadURL(p.srcURL); } });
+    items.push({ label: "이미지 복사", click: () => wc.copyImageAt(p.x, p.y) });
+    items.push({ label: "이미지 주소 복사", click: () => clipboard.writeText(p.srcURL) });
+    sep();
+  } else if ((p.mediaType === "video" || p.mediaType === "audio") && http(p.srcURL)) {
+    items.push({ label: "새 탭에서 열기", click: () => openTab(p.srcURL) });
+    items.push({ label: "다른 이름으로 저장...", click: () => { saveAsNext.add(p.srcURL); wc.downloadURL(p.srcURL); } });
+    items.push({ label: "주소 복사", click: () => clipboard.writeText(p.srcURL) });
+    sep();
+  }
+  if (p.isEditable) {
+    const f = p.editFlags || {};
+    items.push({ label: "실행 취소", role: "undo", enabled: f.canUndo }, { label: "다시 실행", role: "redo", enabled: f.canRedo });
+    sep();
+    items.push({ label: "잘라내기", role: "cut", enabled: f.canCut }, { label: "복사", role: "copy", enabled: f.canCopy },
+      { label: "붙여넣기", role: "paste", enabled: f.canPaste }, { label: "서식 없이 붙여넣기", role: "pasteAndMatchStyle", enabled: f.canPaste },
+      { label: "모두 선택", role: "selectAll", enabled: f.canSelectAll });
+    sep();
+  } else if (p.selectionText && p.selectionText.trim()) {
+    const sel = p.selectionText.trim(), short = sel.length > 20 ? sel.slice(0, 20) + "…" : sel;
+    items.push({ label: "복사", role: "copy" });
+    if (http(sel) || /^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(sel)) items.push({ label: `'${short}'(으)로 이동`, click: () => openTab(http(sel) ? sel : "https://" + sel, true) });
+    else items.push({ label: `네이버에서 '${short}' 검색`, click: () => openTab(naverSearchUrl(sel), true) });
+    sep();
+  }
+  if (!items.length || (!p.linkURL && !p.isEditable && !p.selectionText && p.mediaType === "none")) {
+    const h = wc.navigationHistory;
+    items.push({ label: "뒤로", enabled: h.canGoBack(), click: () => h.goBack() },
+      { label: "앞으로", enabled: h.canGoForward(), click: () => h.goForward() },
+      { label: "새로고침", click: () => wc.reload() });
+    sep();
+    items.push({ label: "다른 이름으로 저장...", click: () => savePageAs(info, wc) }, { label: "인쇄...", click: () => wc.print({}, () => {}) });
+    if (http(wc.getURL())) items.push({ label: "크롬(기본 브라우저)에서 열기", click: () => shell.openExternal(wc.getURL()) });
+    sep();
+    if (http(wc.getURL())) items.push({ label: "페이지 소스 보기", click: () => createTab(info, "view-source:" + wc.getURL(), { index: info.order.indexOf(info.activeTab) + 1 }) });
+  }
+  sep();
+  items.push({ label: "검사", click: () => { wc.inspectElement(p.x, p.y); } });
+  Menu.buildFromTemplate(items).popup({ window: popupWin || info.win });
+}
+
+// 탭에서 마우스 오른쪽 버튼 (크롬과 같은 항목)
+function showTabMenu(info, id) {
+  const t = tabMap.get(id), wc = t.wc, i = info.order.indexOf(id);
+  Menu.buildFromTemplate([
+    { label: "오른쪽에 새 탭", click: () => createTab(info, NEWTAB, { index: i + 1, focus: "address" }) },
+    { type: "separator" },
+    { label: "새로고침", click: () => wc.reload() },
+    { label: "복제", click: () => createTab(info, displayUrl(wc.getURL()), { index: i + 1 }) },
+    { label: wc.isAudioMuted() ? "사이트 소리 켜기" : "사이트 음소거", click: () => { wc.setAudioMuted(!wc.isAudioMuted()); pushState(info); } },
+    { label: "탭을 새 창으로 이동", enabled: info.order.length > 1, click: () => createWindow(null, { adoptTab: id }) },
+    { type: "separator" },
+    { label: "탭 닫기", click: () => closeTab(info, id) },
+    { label: "다른 탭 닫기", enabled: info.order.length > 1, click: () => { for (const o of [...info.order]) if (o !== id) closeTab(info, o); } },
+    { label: "오른쪽 탭 닫기", enabled: i < info.order.length - 1, click: () => { for (const o of info.order.slice(i + 1)) closeTab(info, o); } },
+    { type: "separator" },
+    { label: "닫은 탭 다시 열기", enabled: closedTabs.length > 0, click: () => reopenClosedTab(info) },
+  ]).popup({ window: info.win });
+}
+
+// ---------- 다운로드 (크롬처럼 다운로드 폴더에 바로 저장, Ctrl+J 목록) ----------
+const dlPath = () => path.join(app.getPath("userData"), "downloads.json");
+let downloads = null;
+const dlItems = new Map(); // id -> DownloadItem (진행 중인 것)
+let dlTimer = null;
+function loadDownloads() {
+  if (downloads) return downloads;
+  try { downloads = JSON.parse(fs.readFileSync(dlPath(), "utf8")); } catch { downloads = []; }
+  for (const d of downloads) if (d.state === "progressing") d.state = "interrupted"; // 앱이 꺼지며 끊긴 것
+  return downloads;
+}
+function dlPublic() { return loadDownloads().map((d) => ({ ...d, exists: d.state === "completed" ? fs.existsSync(d.path) : false })); }
+function saveDownloadsSoon(now) {
+  clearTimeout(dlTimer);
+  const run = () => {
+    try { fs.mkdirSync(path.dirname(dlPath()), { recursive: true }); fs.writeFileSync(dlPath(), JSON.stringify(loadDownloads().slice(0, 300))); } catch {}
+    const list = dlPublic();
+    for (const wc of webContents.getAllWebContents()) if (!wc.isDestroyed() && wc.getURL().startsWith(PAGES_BASE + "downloads.html")) wc.send("internal:downloads", list);
+    const active = list.filter((d) => d.state === "progressing");
+    for (const w of allWins()) sendTo(w, "dl:state", { active: active.length, percent: active.length ? Math.round(active.reduce((a, d) => a + (d.total ? d.received / d.total : 0), 0) / active.length * 100) : 100, any: list.length > 0 });
+  };
+  if (now) run(); else dlTimer = setTimeout(run, 300);
+}
+function uniquePath(dir, name) {
+  name = (name || "download").replace(/[\\/:*?"<>|]/g, "_");
+  const ext = path.extname(name), base = name.slice(0, name.length - ext.length);
+  const taken = new Set(loadDownloads().filter((d) => d.state === "progressing").map((d) => d.path));
+  let p = path.join(dir, name), n = 1;
+  while (fs.existsSync(p) || taken.has(p)) p = path.join(dir, `${base} (${n++})${ext}`);
+  return p;
+}
+function installDownloads() {
+  session.defaultSession.on("will-download", (_e, item, wc) => {
+    const url = item.getURL();
+    const askWhere = saveAsNext.delete(url);
+    if (askWhere) item.setSaveDialogOptions({ title: "다른 이름으로 저장", defaultPath: path.join(app.getPath("downloads"), item.getFilename()) });
+    else item.setSavePath(uniquePath(app.getPath("downloads"), item.getFilename()));
+    const d = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), filename: item.getFilename(), url, path: item.getSavePath(),
+      state: "progressing", received: 0, total: item.getTotalBytes(), start: Date.now(), paused: false };
+    loadDownloads().unshift(d);
+    dlItems.set(d.id, item);
+    const info = wc && tabIdOfWc(wc) ? wins.get(tabMap.get(tabIdOfWc(wc)).winId) : null;
+    item.on("updated", (_ev, st) => {
+      d.path = item.getSavePath() || d.path; d.filename = d.path ? path.basename(d.path) : d.filename;
+      d.received = item.getReceivedBytes(); d.total = item.getTotalBytes(); d.paused = item.isPaused();
+      d.state = st === "interrupted" && !item.canResume() ? "interrupted" : "progressing";
+      saveDownloadsSoon();
+    });
+    item.once("done", (_ev, st) => {
+      dlItems.delete(d.id);
+      d.path = item.getSavePath() || d.path; d.filename = d.path ? path.basename(d.path) : d.filename;
+      d.received = item.getReceivedBytes(); d.total = item.getTotalBytes(); d.state = st; d.paused = false;
+      if (!d.path) { downloads = loadDownloads().filter((x) => x !== d); } // 저장 위치 묻는 창에서 취소
+      saveDownloadsSoon(true);
+      if (st === "completed") for (const w of info ? [info] : allWins()) sendTo(w, "dl:done", { id: d.id, filename: d.filename });
+      logger.log("INFO", "다운로드", st, d.filename);
+    });
+    saveDownloadsSoon(true);
+  });
+}
+const dlFind = (id) => loadDownloads().find((d) => d.id === id);
+
+// ---------- 저장된 비밀번호 (크롬 비밀번호 관리자처럼) ----------
+// 이 PC에만 암호화해서 저장한다. Claude(MCP)에는 절대 넘기지 않으며, Claude가 조작 중인 탭에는 자동으로 채우지 않는다.
+const pwStore = createPasswordStore(() => path.join(app.getPath("userData"), "passwords.json"), safeStorage);
+const claudeTouched = new Map(); // tabId -> Claude가 마지막으로 조작한 시각
+const claudeBusy = (wc) => { const id = tabIdOfWc(wc); return !!id && Date.now() - (claudeTouched.get(id) || 0) < 120000; };
+const pwPending = new Map(); // webContents.id -> { origin, username, password, at }
+const httpOrigin = (o) => typeof o === "string" && /^https?:\/\//i.test(o);
+ipcMain.handle("pw:get", (e) => {
+  const o = e.senderFrame && e.senderFrame.origin;
+  if (!httpOrigin(o) || claudeBusy(e.sender)) return [];
+  return pwStore.get(o);
+});
+ipcMain.on("pw:submitted", (e, data) => {
+  const o = e.senderFrame && e.senderFrame.origin;
+  if (!httpOrigin(o) || !data || typeof data.password !== "string" || !data.password || data.password.length > 512) return;
+  const username = String(data.username || "").slice(0, 256);
+  pwPending.set(e.sender.id, { origin: o, username, password: data.password, at: Date.now() });
+});
+const pwAsking = new Set();
+// 로그인 후 페이지가 넘어가면(=로그인 성공으로 보고) 저장할지 묻는다
+async function askSavePassword(wc, win) {
+  const id = wc.id, p = pwPending.get(id);
+  if (!p) return;
+  pwPending.delete(id);
+  if (Date.now() - p.at > 30000 || !pwStore.available() || pwStore.isNever(p.origin)) return;
+  const c = pwStore.check(p.origin, p.username, p.password);
+  if (c && c.same) return;
+  const key = p.origin + "\n" + p.username;
+  if (pwAsking.has(key) || !win || win.isDestroyed()) return;
+  pwAsking.add(key);
+  try {
+    const host = new URL(p.origin).hostname;
+    const { response } = await dialog.showMessageBox(win, {
+      type: "question", title: "비밀번호 저장", noLink: true, defaultId: 0, cancelId: 1,
+      message: c ? `${host}의 비밀번호를 업데이트할까요?` : `${host}의 비밀번호를 저장할까요?`,
+      detail: `아이디: ${p.username || "(없음)"}\n\n이 PC에만 암호화해서 저장되고, Claude에게는 전달되지 않습니다. 다음에 로그인 칸을 누르면 자동으로 채워집니다.`,
+      buttons: c ? ["업데이트", "나중에"] : ["저장", "이번엔 안 함", "이 사이트는 저장 안 함"],
+    });
+    if (response === 0) pwStore.set(p.origin, p.username, p.password);
+    else if (response === 2) pwStore.addNever(p.origin);
+  } catch (err) { logger.log("ERROR", "비밀번호 저장 실패:", err.message); }
+  finally { pwAsking.delete(key); }
+}
+
+// ---------- 내부 화면용 기능 (browser://...) ----------
+ipcMain.on("internal:base", (e) => { e.returnValue = PAGES_BASE; });
+const fromInternal = (e) => { const u = e.senderFrame && e.senderFrame.url; return typeof u === "string" && u.startsWith(PAGES_BASE); };
+const winForSender = (sender) => { const id = tabIdOfWc(sender); return id ? wins.get(tabMap.get(id).winId).win : BrowserWindow.getFocusedWindow(); };
+function internal(name, fn) {
+  ipcMain.handle("internal:" + name, (e, ...a) => { if (!fromInternal(e)) throw new Error("허용되지 않은 요청입니다."); return fn(e, ...a); });
+}
+const confirmBox = async (e, message, detail, ok) => (await dialog.showMessageBox(winForSender(e.sender), { type: "question", buttons: [ok, "취소"], defaultId: 1, cancelId: 1, noLink: true, message, detail })).response === 0;
+internal("favicons", () => loadFavicons());
+internal("topSites", () => {
+  const hidden = new Set(loadPrefs().hiddenTopSites || []), seen = new Set(), out = [];
+  const now = Date.now();
+  const ranked = Object.entries(loadHistory()).filter(([u, h]) => h.last && !hidden.has(u))
+    .map(([url, h]) => ({ url, title: h.title, score: Math.min(h.visits, 50) * Math.pow(0.5, (now - h.last) / (14 * 86400000)) }))
+    .sort((a, b) => b.score - a.score);
+  for (const r of [...ranked, ...bm.flatten().filter((b) => !hidden.has(b.url))]) {
+    let k; try { const x = new URL(r.url); k = x.hostname + x.pathname.replace(/\/$/, ""); } catch { continue; }
+    if (seen.has(k)) continue;
+    seen.add(k); out.push({ url: r.url, title: r.title || "" });
+    if (out.length >= 10) break;
+  }
+  return out;
+});
+internal("hideTopSite", (_e, url) => { const p = loadPrefs(); savePrefs({ ...p, hiddenTopSites: [...new Set([...(p.hiddenTopSites || []), String(url)])].slice(-200) }); return true; });
+internal("history", (_e, q) => {
+  q = String(q || "").toLowerCase();
+  return Object.entries(loadHistory()).filter(([u, h]) => h.last && (!q || u.toLowerCase().includes(q) || (h.title || "").toLowerCase().includes(q)))
+    .sort((a, b) => b[1].last - a[1].last).slice(0, 1500).map(([url, h]) => ({ url, title: h.title, last: h.last, visits: h.visits }));
+});
+internal("historyDelete", (_e, url) => { delete loadHistory()[url]; saveHistorySoon(); return true; });
+internal("historyClear", async (e) => {
+  if (!(await confirmBox(e, "방문 기록을 모두 지울까요?", "주소창 자동완성과 새 탭의 자주 가는 사이트에 쓰이는 기록입니다. 북마크와 저장된 비밀번호는 지워지지 않습니다.", "지우기"))) return false;
+  history = {}; saveHistorySoon(); return true;
+});
+internal("downloads", () => dlPublic());
+internal("dlOpen", (_e, id) => { const d = dlFind(id); if (d && fs.existsSync(d.path)) shell.openPath(d.path); });
+internal("dlShow", (_e, id) => { const d = dlFind(id); if (d) shell.showItemInFolder(d.path); });
+internal("dlFolder", () => shell.openPath(app.getPath("downloads")));
+internal("dlPause", (_e, id) => { const it = dlItems.get(id); if (it) it.pause(); saveDownloadsSoon(); });
+internal("dlResume", (_e, id) => { const it = dlItems.get(id); if (it && it.canResume()) it.resume(); saveDownloadsSoon(); });
+internal("dlCancel", (_e, id) => { const it = dlItems.get(id); if (it) it.cancel(); });
+internal("dlRetry", (_e, id) => { const d = dlFind(id); if (d) { downloads = loadDownloads().filter((x) => x !== d); session.defaultSession.downloadURL(d.url); } });
+internal("dlRemove", (_e, id) => { downloads = loadDownloads().filter((x) => x.id !== id || dlItems.has(id)); saveDownloadsSoon(true); });
+internal("dlClear", () => { downloads = loadDownloads().filter((d) => dlItems.has(d.id)); saveDownloadsSoon(true); });
+internal("pwList", () => ({ ...pwStore.list(), available: pwStore.available() }));
+internal("pwReveal", async (e, origin, username) => {
+  if (!(await confirmBox(e, "비밀번호를 화면에 표시할까요?", `${origin}\n아이디: ${username || "(없음)"}\n\n주변에 화면을 보는 사람이 없는지 확인하세요.`, "표시"))) return "";
+  return pwStore.reveal(origin, username);
+});
+internal("pwRemove", async (e, origin, username) => {
+  if (!(await confirmBox(e, "저장된 비밀번호를 삭제할까요?", `${origin}\n아이디: ${username || "(없음)"}`, "삭제"))) return false;
+  pwStore.remove(origin, username); return true;
+});
+internal("pwNeverRemove", (_e, origin) => { pwStore.removeNever(origin); return true; });
 
 // ---------- IPC ----------
 ipcMain.handle("settings:hasKey", () => Boolean(loadApiKey()));
@@ -889,6 +1356,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("second-instance", (_e, argv) => { if (!argv.includes("--from-claude")) createWindow(); });
   app.whenReady().then(() => {
     installShoppingRoute();
+    installDownloads();
     // 직원 PC: 앱 폴더에 넣어 둔 회사 공용 키 파일(naver-api-key.json)이 있으면 등록
     if (naverApi.importSharedKeyFile(__dirname)) console.log("네이버 쇼핑 API 키를 등록했습니다.");
     buildMenu();
@@ -898,6 +1366,7 @@ if (!app.requestSingleInstanceLock()) {
       userDataDir: app.getPath("userData"),
       // "Claude가 조작 중" 표시는 그 대화가 작업하는 창에만
       onActivity: (label, tabId) => {
+        if (tabId) claudeTouched.set(tabId, Date.now()); // Claude가 조작 중인 탭에는 비밀번호를 자동으로 채우지 않는다
         const t = tabId && tabMap.get(tabId), info = t && wins.get(t.winId);
         if (info) sendTo(info, "mcp:activity", label);
         else for (const w of allWins()) sendTo(w, "mcp:activity", label);

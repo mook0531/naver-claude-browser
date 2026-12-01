@@ -1,0 +1,27 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:">
+<title>새 탭</title><link rel="stylesheet" href="pages.css">
+<style>
+body { display: flex; flex-direction: column; align-items: center; min-height: 100vh; }
+.logo { margin-top: 16vh; font-size: 44px; font-weight: 700; letter-spacing: -1px; color: #03c75a; user-select: none; }
+.logo span { color: var(--fg); font-weight: 400; font-size: 28px; }
+form { width: min(584px, 90vw); margin-top: 28px; }
+.box { display: flex; align-items: center; height: 46px; border: 1px solid var(--line); border-radius: 24px; padding: 0 18px; gap: 10px; background: var(--card); }
+.box:hover, .box:focus-within { box-shadow: 0 1px 6px rgba(32,33,36,.28); border-color: transparent; }
+.box input { flex: 1; border: 0; outline: none; font-size: 16px; background: none; color: inherit; }
+.tiles { display: grid; grid-template-columns: repeat(5, 112px); gap: 8px; margin-top: 32px; justify-content: center; }
+.tile { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 16px 6px 10px; border-radius: 8px; position: relative; }
+.tile:hover { background: var(--hover); }
+.tile .ic { width: 48px; height: 48px; border-radius: 50%; background: var(--hover); display: grid; place-items: center; }
+.tile:hover .ic { background: var(--bg); }
+.tile img { width: 24px; height: 24px; }
+.tile .n { font-size: 13px; max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile .x { position: absolute; top: 2px; right: 2px; display: none; width: 24px; height: 24px; font-size: 13px; }
+.tile:hover .x { display: block; }
+@media (max-width: 640px) { .tiles { grid-template-columns: repeat(3, 100px); } }
+</style></head><body>
+<div class="logo">N <span>검색</span></div>
+<form id="f"><div class="box">🔍<input id="q" autocomplete="off" placeholder="네이버 검색 또는 주소 입력" autofocus></div></form>
+<div class="tiles" id="tiles"></div>
+<script src="common.js"></script><script src="newtab.js"></script>
+</body></html>

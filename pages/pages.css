@@ -1,0 +1,30 @@
+:root { --bg: #fff; --fg: #202124; --sub: #5f6368; --line: #dadce0; --hover: #f1f3f4; --blue: #1a73e8; --card: #fff; --side: #f8f9fa; }
+@media (prefers-color-scheme: dark) { :root { --bg: #202124; --fg: #e8eaed; --sub: #9aa0a6; --line: #3c4043; --hover: #35363a; --blue: #8ab4f8; --card: #292a2d; --side: #202124; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.5 "Segoe UI", "Malgun Gothic", system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+a { color: inherit; text-decoration: none; }
+button { font: inherit; color: inherit; cursor: pointer; }
+.top { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 16px; padding: 10px 24px; background: var(--bg); border-bottom: 1px solid var(--line); }
+.top h1 { margin: 0; font-size: 20px; font-weight: 400; min-width: 180px; }
+.search { flex: 1; max-width: 680px; display: flex; align-items: center; gap: 8px; background: var(--hover); border-radius: 8px; padding: 0 14px; height: 40px; }
+.search input { flex: 1; border: 0; background: none; outline: none; font: inherit; color: inherit; }
+main { max-width: 860px; margin: 24px auto; padding: 0 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 16px; overflow: hidden; }
+.card h2 { margin: 0; padding: 14px 20px 8px; font-size: 14px; font-weight: 500; }
+.row { display: flex; align-items: center; gap: 12px; padding: 8px 20px; min-height: 44px; }
+.row:hover { background: var(--hover); }
+.row .time { color: var(--sub); font-size: 12px; width: 64px; flex: none; }
+.row img, .row .ico { width: 16px; height: 16px; flex: none; }
+.row .main { flex: 1; min-width: 0; display: flex; gap: 8px; align-items: baseline; }
+.row .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .host { color: var(--sub); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.icon-btn { border: 0; background: none; width: 32px; height: 32px; border-radius: 50%; color: var(--sub); font-size: 16px; flex: none; }
+.icon-btn:hover { background: var(--line); }
+.btn { border: 1px solid var(--line); background: var(--card); color: var(--blue); border-radius: 18px; padding: 6px 16px; }
+.btn:hover { background: var(--hover); }
+.empty { padding: 48px; text-align: center; color: var(--sub); }
+.sub { color: var(--sub); font-size: 12px; }
+.bar { height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: 4px; }
+.bar > div { height: 100%; background: var(--blue); }
+.links { display: flex; gap: 14px; margin-top: 2px; }
+.links button { border: 0; background: none; color: var(--blue); padding: 0; }

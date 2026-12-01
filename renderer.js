@@ -15,26 +15,122 @@ let state = { tabs: [], activeId: null };
 const activeTab = () => state.tabs.find((t) => t.id === state.activeId) || {};
 const tabsApi = window.api.tabs;
 
+const CLOSE_SVG = '<svg viewBox="0 0 10 10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg>';
+const NEWTAB_URL = "browser://newtab";
+const isNewTab = (u) => !u || u === "about:blank" || u.startsWith(NEWTAB_URL);
+let dragging = null; // 탭을 끌고 있는 중이면 다시 그리지 않는다
+
+function tabIcon(t) {
+  if (t.loading) { const s = document.createElement("span"); s.className = "spin"; return s; }
+  const img = document.createElement("img");
+  img.className = "fav";
+  let origin = ""; try { origin = new URL(t.url).origin; } catch {}
+  img.src = t.favicon || favMap[origin] || GLOBE;
+  img.onerror = () => { img.onerror = null; img.src = GLOBE; };
+  return img;
+}
+
 function renderTabs() {
+  if (dragging) return;
   const bar = $("tabbar");
   bar.querySelectorAll(".tab").forEach((e) => e.remove());
+  const narrow = state.tabs.length > 0 && (bar.clientWidth - 260) / state.tabs.length < 80;
   for (const t of state.tabs) {
     const el = document.createElement("div");
-    el.className = "tab" + (t.id === state.activeId ? " active" : "");
-    el.title = t.title || t.url || "";
-    el.innerHTML = '<span class="title"></span><button class="close" title="탭 닫기 (Ctrl+W)">×</button>';
-    el.querySelector(".title").textContent = (t.loading ? "⏳ " : "") + (t.title || t.url || "새 탭");
-    el.onclick = () => tabsApi.activate(t.id);
+    el.className = "tab" + (t.id === state.activeId ? " active" : "") + (narrow ? " narrow" : "");
+    el.dataset.id = t.id;
+    el.title = (t.title || t.url || "") + (t.url && !isNewTab(t.url) ? "\n" + t.url : "");
+    el.append(tabIcon(t));
+    const title = document.createElement("span");
+    title.className = "title";
+    title.textContent = t.title || (isNewTab(t.url) ? "새 탭" : t.url);
+    el.append(title);
+    if (t.audible || t.muted) {
+      const a = document.createElement("button");
+      a.className = "audio"; a.textContent = t.muted ? "🔇" : "🔊"; a.title = t.muted ? "탭 소리 켜기" : "탭 음소거";
+      a.onpointerdown = (e) => e.stopPropagation();
+      a.onclick = (e) => { e.stopPropagation(); tabsApi.mute(t.id); };
+      el.append(a);
+    }
+    const close = document.createElement("button");
+    close.className = "close"; close.title = "탭 닫기 (Ctrl+W)"; close.innerHTML = CLOSE_SVG;
+    close.onpointerdown = (e) => e.stopPropagation();
+    close.onclick = (e) => { e.stopPropagation(); tabsApi.close(t.id); };
+    el.append(close);
     el.onauxclick = (e) => { if (e.button === 1) tabsApi.close(t.id); }; // 가운데 클릭으로 닫기
-    el.querySelector(".close").onclick = (e) => { e.stopPropagation(); tabsApi.close(t.id); };
+    el.oncontextmenu = (e) => { e.preventDefault(); tabsApi.menu(t.id); };
+    el.ondblclick = (e) => e.stopPropagation();
+    makeTabDraggable(el, t);
     bar.insertBefore(el, $("new-tab"));
-    if (t.id === state.activeId) el.scrollIntoView({ inline: "nearest" });
   }
   const a = activeTab();
-  if (document.activeElement !== $("url")) $("url").value = a.url && a.url !== "about:blank" ? a.url : "";
+  // 탭이 바뀌면 주소창도 그 탭 주소로 (입력 중이던 글자는 버림, 크롬과 같음)
+  if (!urlDirty || lastShownTab !== state.activeId) { $("url").value = isNewTab(a.url) ? "" : a.url; urlDirty = false; }
+  lastShownTab = state.activeId;
+  const u = a.url || "";
+  $("site-icon").className = /^https:/i.test(u) ? "secure" : /^http:/i.test(u) ? "insecure" : "search";
+  $("site-icon").title = /^https:/i.test(u) ? "보안 연결" : /^http:/i.test(u) ? "주의 요함: 안전하지 않은 연결" : "";
   $("back").disabled = !a.canGoBack;
   $("forward").disabled = !a.canGoForward;
+  $("reload").classList.toggle("loading", !!a.loading);
+  $("reload").title = a.loading ? "이 페이지 로드 중지" : "새로고침 (F5)";
+  $("zoom-badge").hidden = !a.zoom || a.zoom === 100;
+  $("zoom-badge").textContent = "🔍 " + (a.zoom || 100) + "%";
+  if (lastActive !== state.activeId) { lastActive = state.activeId; if (!$("findbar").hidden) closeFind(); }
   updateStar();
+}
+let lastActive = null;
+let lastShownTab = null, urlDirty = false; // urlDirty: 사용자가 주소창에 입력 중
+
+// 탭 끌기: 좌우로 끌면 순서 바꾸기, 아래·위로 끌어내면 새 창 (크롬과 같음)
+function makeTabDraggable(el, t) {
+  el.onpointerdown = (e) => {
+    if (e.button !== 0) return;
+    tabsApi.activate(t.id); // 크롬처럼 누르는 순간 탭이 바뀜
+    const sx = e.clientX, sy = e.clientY;
+    let started = false, detach = false, target = -1;
+    const bar = $("tabbar");
+    const move = (ev) => {
+      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+      if (!started) {
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+        started = true; dragging = t.id; el.setPointerCapture(e.pointerId); el.classList.add("dragging"); overlayOn();
+      }
+      const tabs = [...bar.querySelectorAll(".tab")];
+      const me = tabs.indexOf(el);
+      const br = bar.getBoundingClientRect();
+      detach = ev.clientY > br.bottom + 40 || ev.clientY < br.top - 40 || ev.clientX < -20 || ev.clientX > window.innerWidth + 20;
+      el.classList.toggle("detaching", detach && state.tabs.length > 1);
+      el.style.transform = `translate(${dx}px, ${detach ? dy : 0}px)`;
+      // 놓일 자리 계산: 다른 탭의 가운데를 넘으면 그 자리로
+      const w = el.getBoundingClientRect().width;
+      target = me;
+      tabs.forEach((o, i) => {
+        if (o === el) return;
+        const r = o.getBoundingClientRect(), mid = r.left + r.width / 2 - (o.style.transform ? parseFloat(o.style.transform.slice(11)) || 0 : 0);
+        let shift = 0;
+        if (!detach && i > me && ev.clientX > mid) { shift = -w; target = Math.max(target, i); }
+        if (!detach && i < me && ev.clientX < mid) { shift = w; target = Math.min(target, i); }
+        o.classList.add("shift");
+        o.style.transform = shift ? `translateX(${shift}px)` : "";
+      });
+    };
+    const up = (ev) => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+      if (!started) return;
+      dragging = null;
+      overlayOff();
+      bar.querySelectorAll(".tab").forEach((o) => { o.style.transform = ""; o.classList.remove("shift", "dragging", "detaching"); });
+      if (detach && ev.type === "pointerup") tabsApi.detach(t.id, ev.screenX, ev.screenY);
+      else if (target >= 0 && target !== state.tabs.findIndex((x) => x.id === t.id)) tabsApi.move(t.id, target);
+      else renderTabs();
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  };
 }
 tabsApi.onState((s) => { state = s; renderTabs(); });
 tabsApi.getState().then((s) => { state = s; renderTabs(); });
@@ -54,7 +150,7 @@ new ResizeObserver(reportBounds).observe(document.body);
 window.addEventListener("resize", reportBounds);
 reportBounds();
 
-const newTabFromUser = () => tabsApi.create(HOME, { activate: true, focus: "address" }); // 바로 주소를 칠 수 있게
+const newTabFromUser = () => tabsApi.create(NEWTAB_URL, { activate: true, focus: "address" }); // 바로 주소를 칠 수 있게
 $("new-tab").onclick = newTabFromUser;
 $("new-window").onclick = () => window.api.newWindow();
 
@@ -73,7 +169,63 @@ window.api.onTabsShortcut((key) => {
 // ---------- 브라우저 ----------
 $("back").onclick = () => window.api.nav("back");
 $("forward").onclick = () => window.api.nav("forward");
-$("reload").onclick = () => window.api.nav("reload");
+$("reload").onclick = () => window.api.nav(activeTab().loading ? "stop" : "reload");
+$("zoom-badge").onclick = () => window.api.zoom(0);
+$("menu-btn").onclick = () => { const r = $("menu-btn").getBoundingClientRect(); window.api.appMenu(r.right - 240, r.bottom + 4); };
+$("tabbar").ondblclick = (e) => { if (e.target === $("tabbar") || e.target.classList.contains("spacer")) newTabFromUser(); }; // 빈 곳 더블클릭 = 새 탭
+
+// ---------- 페이지에서 찾기 (Ctrl+F) ----------
+let findText = "";
+function openFind() {
+  $("findbar").hidden = false;
+  const a = activeTab();
+  const q = $("find-q");
+  q.focus(); q.select();
+  if (q.value) window.api.find(q.value, { findNext: false });
+}
+function closeFind() {
+  $("findbar").hidden = true;
+  $("find-count").textContent = "";
+  findText = "";
+  window.api.stopFind();
+}
+function findGo(forward) {
+  const v = $("find-q").value;
+  if (!v) { window.api.stopFind(); $("find-count").textContent = ""; $("find-q").parentNode.classList.remove("none"); return; }
+  window.api.find(v, { forward, findNext: v === findText });
+  findText = v;
+}
+window.api.onFind(() => { if ($("findbar").hidden) openFind(); else findGo(true); });
+window.api.onFindResult((r) => {
+  $("find-count").textContent = `${r.total ? r.active : 0}/${r.total}`;
+  $("find-q").parentNode.classList.toggle("none", r.total === 0);
+});
+$("find-q").addEventListener("input", (e) => { if (!e.isComposing) { findText = ""; findGo(true); } });
+$("find-q").addEventListener("compositionend", () => { findText = ""; findGo(true); });
+$("find-q").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { e.preventDefault(); closeFind(); window.api.nav("focus"); }
+  else if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); findGo(!e.shiftKey); }
+});
+$("find-next").onclick = () => findGo(true);
+$("find-prev").onclick = () => findGo(false);
+$("find-close").onclick = () => closeFind();
+
+// ---------- 다운로드 버튼 (다운로드가 있으면 도구 막대에 보임) ----------
+window.api.onDownloads((d) => {
+  const b = $("downloads-btn");
+  if (d.any) b.hidden = false;
+  b.classList.toggle("active", d.active > 0);
+  b.style.setProperty("--p", d.percent);
+  b.title = d.active ? `다운로드 중 ${d.active}개 (${d.percent}%)` : "다운로드 (Ctrl+J)";
+});
+window.api.onDownloadDone((d) => {
+  const b = $("downloads-btn");
+  b.hidden = false; b.classList.add("done");
+  setTimeout(() => b.classList.remove("done"), 4000);
+  showNotice("⬇ 다운로드 완료: " + d.filename + "  (Ctrl+J로 목록 보기)");
+});
+$("downloads-btn").onclick = () => window.api.command("downloads");
+window.api.onHtmlFull((on) => document.body.classList.toggle("html-full", on));
 $("home").onclick = () => window.api.nav("home");
 // 한글 입력 중(조합 중)에 Enter를 누르면 마지막 글자가 아직 확정되지 않았으므로, 확정된 뒤에 처리한다
 function onEnterAfterIme(el, handler, needCtrl = false) {
@@ -95,17 +247,21 @@ function onEnterAfterIme(el, handler, needCtrl = false) {
 }
 
 function goFromAddressBar() {
+  urlDirty = false;
   const pick = suggestPick();  // 추천 목록에서 고른 항목이 있으면 그것
   closeSuggest();
   if (pick) { window.api.nav("load", pick); return; }
   const v = $("url").value.trim();
   if (!v) return;
   // 주소처럼 보이면 열고(포트·localhost 포함), 아니면 네이버 검색
+  if (/^browser:\/\//i.test(v)) { window.api.nav("load", v); return; }
   const looksLikeUrl = /^https?:\/\//i.test(v) || /^(localhost|[\w-]+(\.[\w-]+)+)(:\d+)?(\/.*)?$/i.test(v);
   window.api.nav("load", looksLikeUrl ? (/^https?:/i.test(v) ? v : "https://" + v)
     : "https://search.naver.com/search.naver?query=" + encodeURIComponent(v)); // 이동 후 페이지로 커서
 }
 onEnterAfterIme($("url"), goFromAddressBar);
+$("url").addEventListener("input", () => { urlDirty = true; });
+$("url").addEventListener("blur", () => { setTimeout(() => { if (document.activeElement !== $("url")) { urlDirty = false; renderTabs(); } }, 150); });
 
 // ---------- 주소창 자동완성 (북마크 + 방문 기록) ----------
 let sgItems = [], sgSel = -1, sgOpen = false, sgReq = 0, composing = false;
@@ -500,12 +656,13 @@ async function getPage() {
 
 // ---------- 짧은 안내 (예: 네이버 쇼핑을 크롬에서 열었음) ----------
 let noticeTimer = null;
-window.api.onNotice((text) => {
+function showNotice(text) {
   clearTimeout(noticeTimer);
   $("mcp-activity").textContent = text;
   $("mcp-activity").hidden = false;
   noticeTimer = setTimeout(() => { $("mcp-activity").hidden = true; }, 5000);
-});
+}
+window.api.onNotice(showNotice);
 
 // ---------- Claude 앱(MCP)이 조작 중일 때 표시 ----------
 let mcpTimer = null;

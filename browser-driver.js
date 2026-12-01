@@ -121,12 +121,13 @@ const PAGE_HELPER = `(() => {
     return null; };
   const INTERACTIVE = new Set(["link","button","checkbox","radio","textbox","searchbox","combobox","clickable","tab","menuitem","option","switch"]);
   const nameOf = (el) => clean(el.getAttribute("aria-label") || el.getAttribute("alt") || el.getAttribute("title") ||
-    (el.labels && el.labels[0] && el.labels[0].innerText) || (el.tagName === "SELECT" ? "" : el.innerText) || el.getAttribute("placeholder") || (el.tagName === "SELECT" ? "" : el.value) || "");
+    (el.labels && el.labels[0] && el.labels[0].innerText) || (el.tagName === "SELECT" ? "" : el.innerText) || el.getAttribute("placeholder") || (el.tagName === "SELECT" || isPwField(el) ? "" : el.value) || "");
+  const isPwField = (el) => el.tagName === "INPUT" && (el.type || "").toLowerCase() === "password";
   const describe = (el, r) => {
     let line = r + (nameOf(el) ? ' "' + nameOf(el) + '"' : "");
     if (el.tagName === "SELECT") { const o = el.options[el.selectedIndex]; if (o) line += " selected=" + JSON.stringify(clean(o.text, 40));
       line += " options=" + JSON.stringify([...el.options].slice(0, 15).map((x) => clean(x.text, 20)).join(" | ")); }
-    else if (r === "textbox" || r === "searchbox" || r === "combobox") { if (el.value) line += " value=" + JSON.stringify(clean(el.value, 60)); if (el.placeholder) line += " placeholder=" + JSON.stringify(clean(el.placeholder, 60)); }
+    else if (r === "textbox" || r === "searchbox" || r === "combobox") { if (isPwField(el)) line += " (비밀번호 입력란)"; else if (el.value) line += " value=" + JSON.stringify(clean(el.value, 60)); if (el.placeholder) line += " placeholder=" + JSON.stringify(clean(el.placeholder, 60)); }
     if (r === "checkbox" || r === "radio") line += el.checked ? " (checked)" : " (unchecked)";
     return line + " [" + refOf(el) + "]"; };
   // 화면 전체 순회 (같은 도메인 iframe 포함)
@@ -221,8 +222,11 @@ const PAGE_HELPER = `(() => {
   };
 })();`;
 
+// 비밀번호 관리자 화면(브라우저 내부 화면)은 Claude가 읽거나 조작할 수 없다
+const PRIVATE_PAGE = /\/pages\/passwords\.html/i;
+function notPrivate(c) { if (/^file:/i.test(c.getURL()) && PRIVATE_PAGE.test(c.getURL())) throw new Error("비밀번호 관리자 화면은 Claude가 읽거나 조작할 수 없습니다."); return c; }
 async function page(expr) {
-  const c = ready();
+  const c = notPrivate(ready());
   await c.executeJavaScript(PAGE_HELPER);
   try {
     return await c.executeJavaScript(expr);
@@ -509,7 +513,7 @@ async function addBookmark(title, url, folder) {
 
 // 화면 캡처: 좌표가 클릭 좌표(CSS 픽셀)와 같도록 크기를 맞춘다
 async function screenshot(region) {
-  const c = ready();
+  const c = notPrivate(ready());
   const vp = await call("__cb.viewport()");
   if (region) {
     const [x0, y0, x1, y1] = region.map(Math.round);

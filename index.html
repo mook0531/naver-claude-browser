@@ -8,20 +8,33 @@
 </head>
 <body>
   <div id="browser">
-    <div id="tabbar"><button id="new-tab" title="새 탭 (Ctrl+T)">+</button><span class="spacer"></span><button id="confirm-toggle" title="Claude가 저장·삭제·켜기/끄기 버튼을 누르기 전에 확인 창을 띄울지">확인 창: 끔</button><button id="new-window" title="새 창 (Ctrl+N)">⧉ 새 창</button></div>
+    <div id="tabbar"><button id="new-tab" title="새 탭 (Ctrl+T)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button><span class="spacer"></span><button id="confirm-toggle" title="Claude가 저장·삭제·켜기/끄기 버튼을 누르기 전에 확인 창을 띄울지">확인 창: 끔</button><button id="new-window" title="새 창 (Ctrl+N)">⧉ 새 창</button></div>
     <div id="toolbar">
-      <button id="back" title="뒤로">◀</button>
-      <button id="forward" title="앞으로">▶</button>
-      <button id="reload" title="새로고침">⟳</button>
-      <button id="home" title="네이버 홈">N</button>
+      <button id="back" class="ib" title="뒤로 (Alt+←)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H5M11 5l-7 7 7 7"/></svg></button>
+      <button id="forward" class="ib" title="앞으로 (Alt+→)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h15M13 5l7 7-7 7"/></svg></button>
+      <button id="reload" class="ib" title="새로고침 (F5)"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="r" d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.5H15"/><path class="s" d="M6 6l12 12M18 6 6 18"/></svg></button>
+      <button id="home" class="ib" title="네이버 홈"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5V20h-5.5v-5h-5v5H4z"/></svg></button>
       <div id="url-wrap">
-        <input id="url" type="text" spellcheck="false" autocomplete="off" placeholder="주소 또는 네이버 검색어">
+        <span id="site-icon" title="사이트 정보"></span>
+        <input id="url" type="text" spellcheck="false" autocomplete="off" placeholder="네이버 검색 또는 URL 입력">
+        <button id="zoom-badge" class="in" hidden title="확대/축소 (클릭하면 원래 크기)"></button>
+        <button id="bookmark" class="in" title="이 페이지 북마크 (Ctrl+D)">☆</button>
         <div id="suggest" hidden></div>
       </div>
-      <button id="bookmark" title="이 페이지 북마크 (Ctrl+D)">☆</button>
+      <button id="downloads-btn" class="ib" hidden title="다운로드 (Ctrl+J)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span id="dl-ring"></span></button>
       <button id="toggle-panel" title="오른쪽 대화창 열기/접기 (Ctrl+Shift+L)">💬 대화창</button>
+      <button id="menu-btn" class="ib" title="메뉴"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5.5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="18.5" r="1.6"/></svg></button>
     </div>
     <div id="bookmarks"></div>
+    <div id="findbar" hidden>
+      <div class="find-box">
+        <input id="find-q" type="text" spellcheck="false" autocomplete="off" placeholder="페이지에서 찾기">
+        <span id="find-count"></span>
+        <button id="find-prev" class="ib" title="이전 (Shift+Enter)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
+        <button id="find-next" class="ib" title="다음 (Enter)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+        <button id="find-close" class="ib" title="닫기 (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+    </div>
     <div id="modal" hidden>
       <div id="modal-title"></div>
       <input id="modal-input" type="text" spellcheck="false" autocomplete="off">
