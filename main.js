@@ -133,19 +133,25 @@ ipcMain.handle("prefs:confirm:get", () => confirmOn());
 const SHOP_HOST = /(^|\.)(shopping\.naver\.com|smartstore\.naver\.com|brand\.naver\.com)$/i;
 const isShoppingUrl = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) && SHOP_HOST.test(x.hostname); } catch { return false; } };
 const shopInChrome = () => loadPrefs().shopInChrome !== false;
+// 구글은 보안 정책상 앱 안에 넣은 브라우저(이 브라우저 같은)에서의 로그인을 막는다. 우회하지 않고 크롬에서 로그인하게 한다.
+const isGoogleLogin = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) && /^accounts\.google\.com$/i.test(x.hostname); } catch { return false; } };
 let lastExternal = { url: "", at: 0 };
 function openShoppingInChrome(url, wc) {
   if (lastExternal.url === url && Date.now() - lastExternal.at < 3000) return; // 같은 주소를 연달아 두 번 열지 않음
   lastExternal = { url, at: Date.now() };
   shell.openExternal(url);
-  logger.log("INFO", "네이버 쇼핑 주소를 기본 브라우저에서 엶:", url);
+  const google = isGoogleLogin(url);
+  logger.log("INFO", (google ? "구글 로그인" : "네이버 쇼핑") + " 주소를 기본 브라우저에서 엶:", url);
   const t = wc && [...tabMap.values()].find((x) => x.wc === wc), info = t && wins.get(t.winId);
-  for (const w of info ? [info] : allWins()) sendTo(w, "ui:notice", "🛒 네이버 쇼핑은 이 브라우저의 접속을 막아서 크롬(기본 브라우저)에서 열었습니다.");
+  const msg = google
+    ? "🔑 구글은 보안 정책상 이 브라우저에서의 로그인을 막아서, 로그인 화면을 크롬(기본 브라우저)에서 열었습니다. 유튜브·구글 서비스는 크롬에서 이용하세요."
+    : "🛒 네이버 쇼핑은 이 브라우저의 접속을 막아서 크롬(기본 브라우저)에서 열었습니다.";
+  for (const w of info ? [info] : allWins()) sendTo(w, "ui:notice", msg);
 }
 function installShoppingRoute() {
-  const urls = ["*://shopping.naver.com/*", "*://*.shopping.naver.com/*", "*://smartstore.naver.com/*", "*://*.smartstore.naver.com/*", "*://brand.naver.com/*", "*://*.brand.naver.com/*"];
+  const urls = ["*://shopping.naver.com/*", "*://*.shopping.naver.com/*", "*://smartstore.naver.com/*", "*://*.smartstore.naver.com/*", "*://brand.naver.com/*", "*://*.brand.naver.com/*", "*://accounts.google.com/*"];
   session.defaultSession.webRequest.onBeforeRequest({ urls }, (details, callback) => {
-    if (details.resourceType === "mainFrame" && shopInChrome() && isShoppingUrl(details.url)) {
+    if (details.resourceType === "mainFrame" && ((shopInChrome() && isShoppingUrl(details.url)) || isGoogleLogin(details.url))) {
       openShoppingInChrome(details.url, details.webContents);
       return callback({ cancel: true }); // 지금 페이지는 그대로 둔다
     }
@@ -155,7 +161,7 @@ function installShoppingRoute() {
 driver.setShoppingGuard((u) => shopInChrome() && isShoppingUrl(u));
 // 이동하기 전에 확인: 네이버 쇼핑이면 크롬에서 열고 true (이 브라우저에서는 이동하지 않음)
 function routeShopping(url, wc) {
-  if (!shopInChrome() || !isShoppingUrl(url)) return false;
+  if (!isGoogleLogin(url) && (!shopInChrome() || !isShoppingUrl(url))) return false;
   openShoppingInChrome(url, wc);
   return true;
 }
@@ -231,23 +237,65 @@ function layout(info) {
   t.view.setBounds({ x: Math.round(b.x * z), y: Math.round(b.y * z), width: Math.max(0, Math.round(b.width * z)), height: Math.max(0, Math.round(b.height * z)) });
 }
 
-function createTab(info, url = HOME, { activate = true, focus = "page", index } = {}) {
+// ---------- 팝업 ----------
+const allowedPopupUrl = (u) => !u || /^(https?:|about:blank)/i.test(u); // 결제·인증 창은 빈 페이지로 먼저 열기도 함
+function popupDecision(info, { url: u, disposition, features }, nextIndex, openerWc) {
+  if (/^https?:/i.test(u || "") && routeShopping(u, openerWc)) return { action: "deny" };
+  if (!allowedPopupUrl(u)) return { action: "deny" };
+  if (disposition === "new-window" && !features) { if (/^https?:/i.test(u)) createWindow(u); return { action: "deny" }; } // Shift+클릭
+  if (disposition === "new-window") {
+    logger.log("INFO", "팝업 창:", u || "(빈 페이지)", features);
+    return {
+      action: "allow",
+      overrideBrowserWindowOptions: {
+        autoHideMenuBar: true,
+        icon: path.join(__dirname, "assets", process.platform === "win32" ? "icon.ico" : "icon.png"),
+        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+      },
+    };
+  }
+  // 새 탭: Electron이 만든 페이지를 탭으로 받아서 원래 페이지와의 연결(window.opener)을 유지
+  return {
+    action: "allow",
+    createWindow: (options) => {
+      const tid = createTab(info, null, { activate: disposition !== "background-tab", index: nextIndex(), adopt: options });
+      return tabMap.get(tid).wc;
+    },
+  };
+}
+// 팝업 창 안에서 또 여는 창·쇼핑 주소 처리
+function setupPopupWindow(child, info) {
+  const pwc = child.webContents;
+  child.setMenuBarVisibility(false);
+  pwc.setWindowOpenHandler((d) => {
+    if (/^https?:/i.test(d.url || "") && routeShopping(d.url, pwc)) return { action: "deny" };
+    if (!allowedPopupUrl(d.url)) return { action: "deny" };
+    if (d.disposition === "new-window" && d.features) return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true } };
+    return popupDecision(info, d, () => info.order.length, pwc); // 탭으로 열 것은 원래 창의 탭으로
+  });
+  pwc.on("will-navigate", (e) => { if (routeShopping(e.url, pwc)) e.preventDefault(); });
+  pwc.on("did-create-window", (c) => setupPopupWindow(c, info));
+  pwc.on("render-process-gone", (_e, d) => logger.log("ERROR", "팝업 창이 멈춤:", d.reason));
+}
+
+// adopt: 페이지가 window.open으로 연 새 탭이면 Electron이 준 options (원래 페이지와의 연결 window.opener 유지)
+function createTab(info, url = HOME, { activate = true, focus = "page", index, adopt } = {}) {
   const id = "tab-" + (++tabSeq);
-  const view = new WebContentsView({ webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  const view = adopt
+    ? new WebContentsView({ webContents: adopt.webContents, webPreferences: adopt.webPreferences })
+    : new WebContentsView({ webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
   const wc = view.webContents;
   tabMap.set(id, { view, wc, winId: info.win.id });
   if (typeof index === "number") info.order.splice(index, 0, id); else info.order.push(id);
   view.setVisible(false);
   info.win.contentView.addChildView(view);
 
-  // 새 창으로 여는 링크(target=_blank, Ctrl+클릭)는 같은 창의 새 탭으로, Shift+클릭은 새 창으로
-  wc.setWindowOpenHandler(({ url: u, disposition }) => {
-    if (/^https?:/i.test(u) && !routeShopping(u, wc)) {
-      if (disposition === "new-window") createWindow(u);
-      else createTab(info, u, { activate: disposition !== "background-tab", index: info.order.indexOf(id) + 1 });
-    }
-    return { action: "deny" };
-  });
+  // 페이지가 새 창을 열 때 (크롬처럼)
+  //  - 크기를 정해 여는 팝업(window.open(url, name, "width=...")): 진짜 팝업 창 (로그인·우편번호·결제 창 등)
+  //  - target=_blank 링크, Ctrl+클릭, 크기 없는 window.open: 같은 창의 새 탭 (원래 페이지와의 연결 유지)
+  //  - Shift+클릭: 새 브라우저 창
+  wc.setWindowOpenHandler((d) => popupDecision(info, d, () => info.order.indexOf(id) + 1, wc));
+  wc.on("did-create-window", (child) => setupPopupWindow(child, info));
   // 페이지 안 링크·자동 이동이 네이버 쇼핑으로 가면: 지금 페이지는 그대로 두고 크롬에서 연다
   wc.on("will-navigate", (e) => { if (routeShopping(e.url, wc)) e.preventDefault(); });
   wc.on("will-redirect", (e) => { if (routeShopping(e.url, wc)) e.preventDefault(); });
@@ -266,7 +314,7 @@ function createTab(info, url = HOME, { activate = true, focus = "page", index } 
   // 페이지 안 Ctrl+클릭 등으로 생긴 포커스 이동 시 Claude 대상도 맞춘다
   wc.on("focus", () => { if (info.activeTab === id) setGlobalActive(id); });
   wc.on("render-process-gone", (_e, d) => logger.log("ERROR", `${id} 페이지가 멈춤:`, d.reason, wc.getURL()));
-  wc.loadURL(url).catch(() => {});
+  if (!adopt) wc.loadURL(url).catch(() => {}); // window.open으로 연 탭은 페이지가 직접 주소를 연다
 
   if (activate || !info.activeTab) activateTab(info, id, { focus });
   else pushState(info);
