@@ -95,7 +95,7 @@ const TAB_PREFS = { contextIsolation: true, nodeIntegration: false, sandbox: tru
 function createWindow(url, { background = false, adoptTab = null, at = null } = {}) {
   // 일반 크롬처럼 보이도록 UA에서 Electron 표시 제거 (네이버가 PC 화면을 주도록)
   const ua = session.defaultSession.getUserAgent().replace(/\s?Electron\/\S+/, "").replace(/\s?naver-claude-browser\/\S+/, "");
-  session.defaultSession.setUserAgent(ua);
+  session.defaultSession.setUserAgent(ua, "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"); // 사이트가 한국어 화면을 주도록
 
   // 첫 창은 화면 오른쪽 절반, 다음 창부터는 조금씩 비켜서 (왼쪽에 Claude 앱을 두고 함께 보기 좋게)
   const wa = screen.getPrimaryDisplay().workArea;
@@ -170,11 +170,22 @@ function openShoppingInChrome(url, wc) {
     : "🛒 네이버 쇼핑은 이 브라우저의 접속을 막아서 크롬(기본 브라우저)에서 열었습니다.";
   for (const w of info ? [info] : allWins()) sendTo(w, "ui:notice", msg);
 }
+// 새 탭으로 열린 링크가 쇼핑(크롬에서 엶)이라 아무것도 못 연 빈 탭이면 닫는다
+function closeIfEmptyTab(wc) {
+  if (!wc) return;
+  setTimeout(() => {
+    if (wc.isDestroyed()) return;
+    const u = wc.getURL();
+    if ((u && u !== "about:blank") || wc.navigationHistory.length() > 1) return;
+    for (const [id, t] of tabMap) if (t.wc === wc) { const info = wins.get(t.winId); if (info && info.order.length > 1) closeTab(info, id); }
+  }, 300);
+}
 function installShoppingRoute() {
   const urls = ["*://shopping.naver.com/*", "*://*.shopping.naver.com/*", "*://smartstore.naver.com/*", "*://*.smartstore.naver.com/*", "*://brand.naver.com/*", "*://*.brand.naver.com/*", "*://accounts.google.com/*"];
   session.defaultSession.webRequest.onBeforeRequest({ urls }, (details, callback) => {
     if (details.resourceType === "mainFrame" && ((shopInChrome() && isShoppingUrl(details.url)) || isGoogleLogin(details.url))) {
       openShoppingInChrome(details.url, details.webContents);
+      closeIfEmptyTab(details.webContents);
       return callback({ cancel: true }); // 지금 페이지는 그대로 둔다
     }
     callback({});
@@ -185,6 +196,7 @@ driver.setShoppingGuard((u) => shopInChrome() && isShoppingUrl(u));
 function routeShopping(url, wc) {
   if (!isGoogleLogin(url) && (!shopInChrome() || !isShoppingUrl(url))) return false;
   openShoppingInChrome(url, wc);
+  closeIfEmptyTab(wc); // 빈 새 탭에서 쇼핑으로 가려던 것이면 그 탭은 닫는다
   return true;
 }
 ipcMain.handle("prefs:confirm:set", (_e, on) => {
