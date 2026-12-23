@@ -1372,7 +1372,8 @@ if (!app.requestSingleInstanceLock()) {
     // 직원 PC: 앱 폴더에 넣어 둔 회사 공용 키 파일(naver-api-key.json)이 있으면 등록
     if (naverApi.importSharedKeyFile(__dirname)) console.log("네이버 쇼핑 API 키를 등록했습니다.");
     buildMenu();
-    createWindow();
+    // Claude가 도구를 쓰려고 켠 경우: 하던 작업을 가로채지 않게 포커스 없이 띄운다
+    createWindow(undefined, { background: process.argv.includes("--from-claude") });
     // Claude 데스크톱 앱이 이 브라우저를 조작할 수 있게 MCP 서버 시작
     startMcpServer({
       userDataDir: app.getPath("userData"),

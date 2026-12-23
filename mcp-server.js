@@ -229,9 +229,25 @@ function startMcpServer({ userDataDir, onActivity = () => {} }) {
     fs.mkdirSync(userDataDir, { recursive: true });
     fs.writeFileSync(infoPath, JSON.stringify({ port, token, pid: process.pid, appDir: __dirname }), { mode: 0o600 });
     console.log(`MCP 서버: http://127.0.0.1:${port}/mcp`);
+    saveBridgeCache(userDataDir, port, token).catch(() => {});
   });
   listen(DEFAULT_PORT);
   return httpServer;
+}
+
+// 연결 다리(mcp-bridge.js)가 브라우저를 켜지 않고도 Claude의 연결 인사(initialize·tools/list)에 답할 수 있게
+// 이 앱의 도구 목록을 사용자 데이터 폴더의 mcp-cache.json에 저장해 둔다 (Claude가 도구를 실제로 쓸 때만 브라우저가 켜지도록)
+async function saveBridgeCache(userDataDir, port, token) {
+  const post = async (body) => {
+    const r = await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", body: JSON.stringify(body),
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: `Bearer ${token}` } });
+    const text = await r.text();
+    const line = (r.headers.get("content-type") || "").includes("text/event-stream") ? text.split(/\r?\n/).find((l) => l.startsWith("data:")).slice(5) : text;
+    return JSON.parse(line).result;
+  };
+  const initialize = await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "cache", version: "1" } } });
+  const tools = await post({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+  if (initialize && tools) fs.writeFileSync(path.join(userDataDir, "mcp-cache.json"), JSON.stringify({ initialize, tools }));
 }
 
 module.exports = { startMcpServer };
