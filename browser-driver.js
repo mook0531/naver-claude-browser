@@ -46,6 +46,8 @@ function resumeTab(tabId) {
 const takeResumedNote = (sid) => (sid && resumed.delete(sid) ? "(알림: 사용자가 작업을 멈추고 직접 조작한 뒤 다시 맡겼습니다. 화면이 바뀌었을 수 있으니 필요하면 get_page_text나 read_page로 다시 확인하고 이어서 하세요.)\n\n" : "");
 const PAUSED_MSG = "사용자가 이 대화의 브라우저 작업을 멈췄습니다(직접 조작 중). 더 이상 브라우저 도구를 쓰지 말고, 사용자에게 다음에 무엇을 할지 물어보세요. 사용자가 브라우저의 '다시 맡기기'를 누르면 이어서 할 수 있습니다.";
 let startInNewTab = () => false; // main.js: '새 탭에서 작업 시작' 설정
+let hiddenMode = () => false;     // main.js: '숨어서 작업' 설정 → 대화마다 화면에 안 보이는 작업 창
+let needUser = () => {};          // main.js: 사용자가 직접 해야 할 일(로그인·확인)이 생기면 숨은 창을 보여 줌
 const IDLE_MS = 30 * 60 * 1000; // 30분 쓰지 않은 대화의 탭은 다른 대화가 써도 됨
 const ctx = () => als.getStore();
 const curId = () => (ctx() ? ctx().id : activeId);
@@ -72,7 +74,8 @@ async function resolveSession(sid, { preferCurrent = false } = {}) {
   if (s && tabsApi.get(s.tabId)) { s.lastUsed = Date.now(); return s.tabId; }
   let id = tabsApi.current();
   const blank = id && tabsApi.get(id) && /^(about:blank|file:.*newtab\.html)?$/i.test(tabsApi.get(id).wc.getURL());
-  if (!id || !tabsApi.get(id) || otherSessionOn(id, sid)) id = await tabsApi.openWindow();
+  if (hiddenMode() && !preferCurrent) id = await tabsApi.openWindow(undefined, { hidden: true }); // 숨은 작업 창에서
+  else if (!id || !tabsApi.get(id) || otherSessionOn(id, sid)) id = await tabsApi.openWindow();
   else if (startInNewTab() && !preferCurrent && !blank && !ownedByAnyone(id)) id = await tabsApi.open(undefined, id); // 사용자의 탭은 그대로 두고 새 탭에서
   sessions.set(sid, s ? { ...s, tabId: id, lastUsed: Date.now() } : newSession(id));
   onChange();
@@ -94,6 +97,7 @@ const ready = () => {
 };
 // 앱이 막 켜졌을 때는 첫 탭이 준비될 때까지 잠깐 기다린다 (최대 15초)
 async function waitReady() {
+  if (hiddenMode() && ctx() === undefined && tabsApi && !tabsApi.list().length) return null; // 숨김 모드로 켜져 창이 없으면 기다리지 않음 (작업 창을 새로 만든다)
   for (let i = 0; i < 150 && (!wc || wc.isDestroyed()); i++) await sleep(100);
   return ready();
 }
@@ -354,7 +358,7 @@ const onAdSite = () => { try { return AD_HOST.test(new URL(ready().getURL()).hos
 // what: "버튼 누르기" / "켜기" / "끄기"
 async function guard(what, info) {
   if (!info) return;
-  if (info.password) throw new Error("비밀번호 입력란은 조작할 수 없습니다. 로그인은 사용자가 직접 해 주세요.");
+  if (info.password) { needUser(curId(), "🔑 비밀번호 입력은 직접 해 주세요."); throw new Error("비밀번호 입력란은 조작할 수 없습니다. 로그인은 사용자가 직접 해 주세요."); }
   const sensitive = SENSITIVE.test(info.text) || (onAdSite() && info.toggle);
   if (!sensitive) return;
   const label = `"${info.text || info.role}" ${what}`;
@@ -424,6 +428,7 @@ async function click({ ref, x, y, button = "left", clickCount = 1 }) {
 async function typeText(text, ref) {
   if (ref) await call(`__cb.focus(${JSON.stringify(ref)})`);
   const f = await call("__cb.focused()");
+  if (f && f.password) needUser(curId(), "🔑 비밀번호 입력은 직접 해 주세요.");
   if (f && f.password) throw new Error("비밀번호 입력란에는 입력할 수 없습니다. 로그인은 사용자가 직접 해 주세요.");
   const d = await cdp(ready());
   if (d) await d.sendCommand("Input.insertText", { text }); // 창에 포커스가 없어도 들어감
@@ -592,6 +597,8 @@ async function pauseAwareSleep(ms) { const end = Date.now() + ms; while (Date.no
 module.exports = {
   pauseAwareSleep, waitFor, setOnSessionChange, ownerOf, pauseTab, resumeTab, isPaused, takeResumedNote, PAUSED_MSG,
   setStartPolicy: (fn) => { startInNewTab = fn; },
+  setHiddenPolicy: (fn) => { hiddenMode = fn; },
+  setOnNeedUser: (fn) => { needUser = fn; },
   setActive, setTabs, setBookmarks, setShoppingGuard, resolveSession, inSession, currentTabId, useCurrentTab, listBookmarks, addBookmark, waitReady, listTabs, newTab, newWindow, switchTab, closeTab, navigate, naverSearch, getPageText, readPage, find, click,
   typeText, pressKey, scroll, scrollTo, formInput, screenshot, where, setConfirm,
 };

@@ -1,5 +1,5 @@
 // 메인 프로세스: 창 생성, API 키 보관, Claude 호출
-const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, screen, dialog, Menu, shell, clipboard, webContents, net } = require("electron");
+const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, screen, dialog, Menu, shell, clipboard, webContents, net, Tray, nativeImage } = require("electron");
 const { createUpdater } = require("./updater");
 const path = require("path");
 const fs = require("fs");
@@ -127,7 +127,8 @@ function displayUrl(u) {
 const TAB_PRELOAD = path.join(__dirname, "tab-preload.js");
 const TAB_PREFS = { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: TAB_PRELOAD };
 
-function createWindow(url, { background = false, adoptTab = null, at = null } = {}) {
+// hidden: Claude가 숨어서 일하는 작업 창 (화면에 안 보이고 트레이 아이콘으로만 표시)
+function createWindow(url, { background = false, adoptTab = null, at = null, hidden = false } = {}) {
   // 일반 크롬처럼 보이도록 UA에서 Electron 표시 제거 (네이버가 PC 화면을 주도록)
   const ua = session.defaultSession.getUserAgent().replace(/\s?Electron\/\S+/, "").replace(/\s?naver-claude-browser\/\S+/, "");
   session.defaultSession.setUserAgent(ua, "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"); // 사이트가 한국어 화면을 주도록
@@ -143,7 +144,7 @@ function createWindow(url, { background = false, adoptTab = null, at = null } = 
     y: at ? Math.round(at.y - 20) : wa.y + shift,
     width: sb ? sb.width : width,
     height: sb ? sb.height : wa.height - shift,
-    show: !background, // Claude가 여는 창은 사용자의 작업을 가로채지 않게 포커스 없이 띄운다
+    show: !background && !hidden, // Claude가 여는 창은 사용자의 작업을 가로채지 않게 포커스 없이 띄운다
     title: "네이버 + Claude 브라우저",
     autoHideMenuBar: true, // 메뉴 막대는 숨기고(Alt로 표시) 단축키만 사용
     icon: path.join(__dirname, "assets", process.platform === "win32" ? "icon.ico" : "icon.png"),
@@ -155,7 +156,13 @@ function createWindow(url, { background = false, adoptTab = null, at = null } = 
   });
   // 페이지 자리: 화면이 실제 위치를 알려주기 전까지 쓸 대략적인 값
   const [cw, ch] = win.getContentSize();
-  const info = { win, no: ++winSeq, activeTab: null, order: [], bounds: { x: 0, y: 112, width: cw, height: Math.max(100, ch - 112) } };
+  const info = { win, no: ++winSeq, activeTab: null, order: [], bounds: { x: 0, y: 112, width: cw, height: Math.max(100, ch - 112) }, claudeWork: hidden };
+  if (hidden) {
+    win.webContents.setBackgroundThrottling(false);
+    // 작업 창은 닫아도 꺼지지 않고 다시 숨는다 (트레이에서 다시 볼 수 있음). 브라우저를 끝낼 때만 닫힌다
+    win.on("close", (e) => { if (!appQuitting) { e.preventDefault(); win.hide(); updateTray(); } });
+    win.on("show", updateTray); win.on("hide", updateTray);
+  }
   wins.set(win.id, info);
   win.on("focus", () => { if (info.activeTab) setGlobalActive(info.activeTab); });
   win.on("closed", () => {
@@ -172,7 +179,7 @@ function createWindow(url, { background = false, adoptTab = null, at = null } = 
   win.loadFile(path.join(__dirname, "index.html"), { query: { win: String(info.no) } });
   if (adoptTab && tabMap.has(adoptTab)) moveTab(adoptTab, info, 0); // 탭을 끌어내 만든 창
   else createTab(info, url || HOME, { activate: true, focus: background ? "none" : "page" }); // 첫 탭은 바로 만든다
-  if (background) win.showInactive();
+  if (background && !hidden) win.showInactive();
   return info;
 }
 
@@ -300,8 +307,59 @@ function tabState(info) {
 const pushState = (info) => sendTo(info, "tabs:state", tabState(info));
 const claudeWorking = new Map(); // tabId -> Claude가 지금 하고 있는 동작 이름
 let pushAllTimer = null;
-const pushAllSoon = () => { clearTimeout(pushAllTimer); pushAllTimer = setTimeout(() => allWins().forEach(pushState), 50); };
+const pushAllSoon = () => { clearTimeout(pushAllTimer); pushAllTimer = setTimeout(() => { allWins().forEach(pushState); updateTray(); }, 50); };
 driver.setOnSessionChange(pushAllSoon);
+// ---------- 숨어서 작업 (Ego Lite처럼) + 트레이 아이콘 ----------
+const hiddenOn = () => loadPrefs().claudeHidden !== false;
+driver.setHiddenPolicy(hiddenOn);
+let appQuitting = false;
+app.on("before-quit", () => { appQuitting = true; });
+const isLoginUrl = (u) => /^https:\/\/(nid\.naver\.com\/nidlogin|nid\.naver\.com\/login|accounts\.google\.com|searchad\.naver\.com\/login|ads\.naver\.com\/login)/i.test(u || "");
+const workWins = () => allWins().filter((w) => w.claudeWork);
+function showWorkWindow(info, notice) {
+  if (!info || info.win.isDestroyed()) return;
+  if (!info.win.isVisible()) logger.log("INFO", `숨은 작업 창 ${info.no}을(를) 보여 줌${notice ? ": " + notice : ""}`);
+  info.win.show(); info.win.focus();
+  if (notice) sendTo(info, "ui:notice", notice);
+  updateTray();
+}
+driver.setOnNeedUser((tabId, why) => { const t = tabMap.get(tabId), info = t && wins.get(t.winId); if (info && info.claudeWork) showWorkWindow(info, why); });
+let tray = null, trayIcons = null;
+function updateTray() {
+  if (!app.isReady()) return;
+  const works = workWins();
+  if (!tray && !hiddenOn() && !works.length) return;
+  if (!trayIcons) trayIcons = Object.fromEntries(["tray", "tray-working", "tray-paused"].map((n) => [n, nativeImage.createFromPath(path.join(__dirname, "assets", n + ".png")).resize({ width: 16, height: 16 })]));
+  if (!tray) {
+    tray = new Tray(trayIcons.tray);
+    tray.on("click", () => tray.popUpContextMenu());
+  }
+  // 작업 창마다: Claude 이름, 지금 하는 일, 보이는지
+  const items = works.map((w) => {
+    const t = tabMap.get(w.activeTab), owner = w.activeTab && driver.ownerOf(w.activeTab), doing = claudeWorking.get(w.activeTab);
+    const name = owner ? owner.name : `작업 창 ${w.no}`;
+    const state = owner && owner.paused ? "멈춤" : doing ? doing : "대기 중";
+    return { w, owner, doing, label: `${name} · ${state}${t && !t.wc.isDestroyed() && t.wc.getTitle() ? " — " + t.wc.getTitle().slice(0, 30) : ""}` };
+  });
+  const working = items.filter((i) => i.doing && !(i.owner && i.owner.paused));
+  const paused = items.some((i) => i.owner && i.owner.paused);
+  tray.setImage(working.length ? trayIcons["tray-working"] : paused ? trayIcons["tray-paused"] : trayIcons.tray);
+  tray.setToolTip("네이버 + Claude 브라우저\n" + (working.length ? "🤖 Claude 작업 중: " + working.map((i) => i.doing).join(", ") : items.length ? `Claude 작업 창 ${items.length}개 (대기 중)` : "Claude 작업 없음"));
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: working.length ? `🤖 Claude 작업 중 (${working.length})` : "Claude 작업 없음", enabled: false },
+    ...items.map((i) => ({ label: (i.w.win.isVisible() ? "👁 " : "🙈 ") + i.label + "  — 보기", click: () => showWorkWindow(i.w) })),
+    { type: "separator" },
+    { label: "Claude 작업 모두 멈춤", enabled: items.some((i) => i.owner && !i.owner.paused), click: () => { for (const i of items) if (i.w.activeTab) driver.pauseTab(i.w.activeTab); pushAllSoon(); } },
+    { label: "작업 창 모두 숨기기", enabled: items.some((i) => i.w.win.isVisible()), click: () => { for (const i of items) i.w.win.hide(); } },
+    { type: "separator" },
+    { label: "브라우저 창 열기", click: () => { const v = allWins().find((w) => !w.claudeWork); if (v) { v.win.show(); v.win.focus(); } else createWindow(); } },
+    { label: "Claude는 숨어서 작업", type: "checkbox", checked: hiddenOn(), click: (m) => { savePrefs({ ...loadPrefs(), claudeHidden: m.checked }); updateTray(); } },
+    { type: "separator" },
+    { label: "끝내기", click: () => app.quit() },
+  ]));
+}
+// 30분 동안 쓰지 않은 숨은 작업 창은 정리
+setInterval(() => { for (const w of workWins()) if (!w.win.isVisible() && !w.order.some((id) => driver.ownerOf(id) || claudeWorking.has(id))) { logger.log("INFO", `쓰지 않는 작업 창 ${w.no} 정리`); w.win.destroy(); } updateTray(); }, 5 * 60000);
 // Claude 작업은 사용자의 탭을 건드리지 않고 새 탭에서 시작 (⋮ 메뉴에서 끌 수 있음, 기본 켬)
 driver.setStartPolicy(() => loadPrefs().claudeNewTab !== false);
 
@@ -380,6 +438,7 @@ function createTab(info, url = HOME, { activate = true, focus = "page", index, a
     : new WebContentsView({ webPreferences: TAB_PREFS });
   const wc = view.webContents;
   tabMap.set(id, { view, wc, winId: info.win.id });
+  if (info.claudeWork) wc.setBackgroundThrottling(false); // 화면에 안 보여도 느려지지 않게
   // 탭은 다른 창으로 옮겨질 수 있으므로(탭 끌어내기) 항상 지금 속한 창을 쓴다
   const cur = () => { const t = tabMap.get(id); return (t && wins.get(t.winId)) || info; };
   if (typeof index === "number") info.order.splice(index, 0, id); else info.order.push(id);
@@ -403,6 +462,8 @@ function createTab(info, url = HOME, { activate = true, focus = "page", index, a
     wc.on(ev, () => pushState(cur()));
   }
   wc.on("did-navigate", () => { tabMap.get(id) && (tabMap.get(id).favicon = ""); askSavePassword(wc, cur().win); });
+  // 숨은 작업 창에서 로그인 화면이 나오면 사용자가 직접 로그인하도록 창을 보여 준다
+  wc.on("did-navigate", (_e, u) => { if (cur().claudeWork && isLoginUrl(u)) showWorkWindow(cur(), "🔑 로그인이 필요합니다. 직접 로그인해 주세요 (Claude는 비밀번호를 입력하지 않습니다)."); });
   wc.on("did-navigate-in-page", (_e, _u, isMain) => { if (isMain) askSavePassword(wc, cur().win); });
   wc.on("page-favicon-updated", (_e, icons) => { const t = tabMap.get(id); if (t && icons && icons[0]) { t.favicon = icons[0]; pushState(cur()); } });
   wc.on("audio-state-changed", () => pushState(cur()));
@@ -535,6 +596,8 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
     { type: "separator" },
     { label: "비밀번호 관리자", click: cmd("passwords") },
     { label: "저장된 작업 (Claude)", click: cmd("skills") },
+    { label: "Claude는 숨어서 작업 (트레이 아이콘)", type: "checkbox", checked: hiddenOn(),
+      click: (m) => { savePrefs({ ...loadPrefs(), claudeHidden: m.checked }); updateTray(); } },
     { label: "Claude는 새 탭에서 작업 시작", type: "checkbox", checked: loadPrefs().claudeNewTab !== false,
       click: (m) => savePrefs({ ...loadPrefs(), claudeNewTab: m.checked }) },
     { label: "방문 기록", accelerator: "CmdOrCtrl+H", click: cmd("history") },
@@ -557,6 +620,8 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
       { label: "개발자 도구", accelerator: "F12", click: cmd("devtools") },
       { type: "separator" },
       { label: "크롬 북마크·방문 기록 가져오기", click: () => importChromeWithDialog(info.win, "all") },
+      { label: "크롬 북마크 자동 맞추기", type: "checkbox", checked: chromeSyncOn(),
+        click: (m) => { savePrefs({ ...loadPrefs(), chromeSync: m.checked }); if (m.checked) syncChromeBookmarks(true); } },
       { label: "네이버 쇼핑 API 설정", click: () => openNaverApiSettings() },
     ] },
     { type: "separator" },
@@ -622,7 +687,7 @@ driver.setTabs({
   },
   switchTo: async (id) => { const info = winOfTab(id); activateTab(info, id, { focus: "none" }); return id; },
   close: async (id) => { closeTab(winOfTab(id), id); return id; },
-  openWindow: async (url) => createWindow(url, { background: true }).activeTab,
+  openWindow: async (url, opts = {}) => createWindow(url, { background: true, hidden: !!opts.hidden }).activeTab,
   get: (id) => { const t = tabMap.get(id); return t && !t.wc.isDestroyed() && wins.has(t.winId) ? { wc: t.wc } : null; },
   current: () => (tabMap.has(globalActive) ? globalActive : (currentWin() && currentWin().activeTab) || null),
   activeOfWindowNo: (no) => { const w = [...wins.values()].find((x) => x.no === no); return w ? w.activeTab : null; },
@@ -821,6 +886,8 @@ ipcMain.handle("bm:bar-menu", (e) => new Promise((resolve) => {
     { label: "새 폴더…", click: () => { picked = { action: "newfolder", parentId: null }; } },
     { label: "크롬에서 북마크·방문 기록 가져오기", click: () => importChromeWithDialog(win) },
     { label: "크롬 북마크와 똑같이 맞추기 (폴더 구조 그대로)…", click: () => replaceWithChromeDialog(win) },
+    { label: "크롬 북마크 자동 맞추기 (새로 추가한 북마크 따라오기)", type: "checkbox", checked: chromeSyncOn(),
+      click: (m) => { savePrefs({ ...loadPrefs(), chromeSync: m.checked }); if (m.checked) syncChromeBookmarks(true); } },
     { type: "separator" },
     { label: "북마크 막대 숨기기 (Ctrl+Shift+B)", click: () => { picked = { action: "hidebar" }; } },
   ]).popup({ window: win, callback: () => setTimeout(() => resolve(picked), 0) });
@@ -872,6 +939,55 @@ function importChromeBookmarks() {
   for (const f of files) { try { roots.push(JSON.parse(fs.readFileSync(f, "utf8")).roots || {}); } catch {} }
   return { files: files.length, ...bm.mergeChrome(roots) }; // 크롬 폴더 구조 그대로, 이미 있는 주소는 건너뜀
 }
+// ---------- 크롬 북마크 자동 맞추기 ----------
+// 크롬에 새로 추가한 북마크를 같은 폴더에 자동으로 넣는다 (1분마다 크롬 북마크 파일이 바뀌었는지 확인).
+// 이 브라우저에서 지운 북마크가 다시 생기지 않도록, 지난번에 본 크롬 주소는 기억해 두고 '새로 생긴 주소'만 넣는다.
+// 크롬에서 지운 북마크는 여기서 지우지 않는다 (실수로 지워지는 일을 막기 위해).
+const chromeSyncOn = () => loadPrefs().chromeSync !== false;
+const chromeSeenPath = () => path.join(app.getPath("userData"), "chrome-sync.json");
+let chromeSyncStamp = "";
+function chromeUrls(roots) {
+  const out = new Set();
+  const walk = (n) => { if (!n) return; if (n.type === "url" && /^https?:/i.test(n.url || "")) out.add(n.url); (n.children || []).forEach(walk); };
+  for (const r of roots) for (const k of ["bookmark_bar", "other", "synced"]) walk(r[k]);
+  return out;
+}
+function onlyUrls(roots, keep) { // 트리에서 keep에 있는 주소만 남기기 (폴더 구조는 유지)
+  const f = (n) => {
+    if (!n) return null;
+    if (n.type === "url") return keep.has(n.url) ? n : null;
+    const children = (n.children || []).map(f).filter(Boolean);
+    return children.length || n.type !== "folder" ? { ...n, children } : null;
+  };
+  return roots.map((r) => ({ bookmark_bar: f(r.bookmark_bar) || { children: [] }, other: f(r.other) || { children: [] }, synced: f(r.synced) || { children: [] } }));
+}
+function syncChromeBookmarks(force = false) {
+  if (!chromeSyncOn() && !force) return null;
+  const files = chromeBookmarkFiles();
+  if (!files.length) return null;
+  const stamp = files.map((f) => { try { return f + ":" + fs.statSync(f).mtimeMs; } catch { return f; } }).join("|");
+  if (stamp === chromeSyncStamp && !force) return null;
+  chromeSyncStamp = stamp;
+  const roots = [];
+  for (const f of files) { try { roots.push(JSON.parse(fs.readFileSync(f, "utf8")).roots || {}); } catch {} }
+  if (!roots.length) return null;
+  const now = chromeUrls(roots);
+  let seen = null;
+  try { seen = new Set(JSON.parse(fs.readFileSync(chromeSeenPath(), "utf8"))); } catch {}
+  // 처음 한 번: 크롬의 북마크 중 없는 것을 모두 넣고 기준을 저장. 그다음부터는 새로 생긴 주소만
+  const fresh = seen ? new Set([...now].filter((u) => !seen.has(u))) : now;
+  let res = { found: 0, added: 0 };
+  if (fresh.size) res = bm.mergeChrome(seen ? onlyUrls(roots, fresh) : roots);
+  fs.writeFileSync(chromeSeenPath(), JSON.stringify([...now]));
+  if (res.added) logger.log("INFO", `크롬 북마크 자동 맞추기: ${res.added}개 추가`);
+  return res;
+}
+function startChromeSync() {
+  const tick = () => { try { const r = syncChromeBookmarks(); if (r && r.added) for (const w of allWins()) sendTo(w, "ui:notice", `⭐ 크롬에서 새 북마크 ${r.added}개를 가져왔습니다.`); } catch (e) { logger.log("ERROR", "크롬 북마크 자동 맞추기:", e.message); } };
+  setTimeout(tick, 5000);
+  setInterval(tick, Number(process.env.NCB_CHROME_SYNC_MS) || 60000);
+}
+
 // 크롬 방문 기록 가져오기: 크롬의 History(SQLite)는 크롬이 켜져 있으면 잠겨 있을 수 있어 임시 복사본을 읽는다
 function importChromeHistory() {
   const { DatabaseSync } = require("node:sqlite");
@@ -1483,8 +1599,11 @@ if (!app.requestSingleInstanceLock()) {
     if (naverApi.importSharedKeyFile(__dirname)) console.log("네이버 쇼핑 API 키를 등록했습니다.");
     buildMenu();
     // Claude가 도구를 쓰려고 켠 경우: 하던 작업을 가로채지 않게 포커스 없이 띄운다
-    createWindow(undefined, { background: process.argv.includes("--from-claude") });
+    if (process.argv.includes("--from-claude") && hiddenOn()) logger.log("INFO", "Claude가 숨김 모드로 실행 (트레이 아이콘만)");
+    else createWindow(undefined, { background: process.argv.includes("--from-claude") });
+    updateTray();
     startUpdater();
+    startChromeSync();
     // Claude 데스크톱 앱이 이 브라우저를 조작할 수 있게 MCP 서버 시작
     startMcpServer({
       userDataDir: app.getPath("userData"),
@@ -1499,4 +1618,4 @@ if (!app.requestSingleInstanceLock()) {
     });
   });
 }
-app.on("window-all-closed", () => app.quit());
+app.on("window-all-closed", () => app.quit()); // 숨은 작업 창이 남아 있으면 이 이벤트가 오지 않아 트레이에서 계속 동작
