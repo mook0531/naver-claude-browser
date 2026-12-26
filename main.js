@@ -350,13 +350,31 @@ function aiConfigured(name) {
   if (name === "ChatGPT") return has(path.join(process.env.CODEX_HOME || path.join(home, ".codex"), "config.toml"));
   return has(path.join(home, ".gemini", "config", "mcp_config.json")) || has(path.join(home, ".gemini", "antigravity", "mcp_config.json"));
 }
+// 각 AI 앱이 지금 켜져 있는지 (켜져 있고 연결 설정이 돼 있으면 "연결됨"으로 색을 칠함). 20초마다 확인
+const AI_PROCS = { Claude: /^claude(\.exe)?$/i, ChatGPT: /^chatgpt(\.exe)?$/i, Antigravity: /^antigravity(\.exe)?$/i };
+const aiRunning = {};
+function checkAiApps() {
+  const { execFile } = require("child_process");
+  const done = (err, out) => {
+    if (err) return;
+    const names = process.platform === "win32"
+      ? String(out).split(/\r?\n/).map((l) => (l.match(/^"([^"]+)"/) || [])[1]).filter(Boolean)
+      : String(out).split("\n").map((l) => l.trim().split("/").pop());
+    let changed = false;
+    for (const [k, re] of Object.entries(AI_PROCS)) { const on = names.some((n) => re.test(n)); if (aiRunning[k] !== on) { aiRunning[k] = on; changed = true; } }
+    if (changed) pushAiState();
+  };
+  if (process.platform === "win32") execFile("tasklist", ["/FO", "CSV", "/NH"], { windowsHide: true, maxBuffer: 8 << 20 }, done);
+  else execFile("ps", ["-A", "-o", "comm="], { maxBuffer: 8 << 20 }, done);
+}
+app.whenReady().then(() => { checkAiApps(); setInterval(checkAiApps, 20000); });
 function aiState() {
   const st = driver.aiStatus(), now = Date.now();
   return AI_CLIENTS.map((name) => {
     const seen = st.seen[name] || 0, ss = st.sessions.filter((s) => s.client === name);
     const working = ss.some((s) => claudeWorking.has(s.tabId));
     const live = now - seen < AI_LIVE_MS;
-    return { name, configured: aiConfigured(name), seen, live, working, paused: ss.length > 0 && ss.every((s) => s.paused),
+    return { name, configured: aiConfigured(name), running: !!aiRunning[name], seen, live, working, paused: ss.length > 0 && ss.every((s) => s.paused),
       sessions: ss.map((s) => ({ no: s.no, color: s.color, paused: s.paused, tabId: s.tabId })) };
   });
 }

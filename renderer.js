@@ -862,16 +862,18 @@ function renderAi(list) {
     if (!a.configured && !a.seen) continue; // 연결 설정도, 사용 기록도 없으면 숨김 (⋮ → AI 연결에서 연결)
     const look = AI_LOOK[a.name] || { mark: a.name[0], color: "#5f6368" };
     const b = document.createElement("button");
-    const st = a.working ? "working" : a.paused ? "paused" : a.live ? "live" : "idle";
+    // live = 방금 이 브라우저를 씀, on = 앱이 켜져 있고 연결 설정됨, idle = 앱이 꺼져 있음
+    const st = a.working ? "working" : a.paused ? "paused" : a.live ? "live" : a.running && a.configured ? "on" : "idle";
     b.className = "ai-chip " + st;
     b.style.setProperty("--ai", look.color);
     b.innerHTML = `<span class="ai-mark"></span><span class="ai-name"></span><span class="ai-dot"></span>`;
     b.querySelector(".ai-mark").textContent = look.mark;
     // 연결된(쓰는 중인) AI는 이름까지 보이게
     const many = (list || []).filter((x) => x.live || x.working || x.paused).length > 1; // 여러 개면 자리를 덜 차지하게 이름만
-    b.querySelector(".ai-name").textContent = st === "idle" ? "" : `${a.name}${st === "working" ? " 작업 중" : st === "paused" ? " 멈춤" : many ? "" : " 연결됨"}`;
+    b.querySelector(".ai-name").textContent = st === "idle" || st === "on" ? "" : `${a.name}${st === "working" ? " 작업 중" : st === "paused" ? " 멈춤" : many ? "" : " 연결됨"}`;
     const n = a.sessions.length;
-    b.title = `${a.name}: ` + ({ working: "작업 중", paused: "멈춤", live: "연결됨", idle: a.seen ? "대기 중" : "연결 설정됨 (아직 사용 안 함)" })[st] + (n ? ` · 작업 탭 ${n}개` : "") + "\n누르면 작업 탭 보기·멈춤·연결 설정";
+    b.title = `${a.name}: ` + ({ working: "작업 중", paused: "멈춤", live: "연결됨 (이 브라우저 사용 중)", on: "연결됨 (앱 켜짐 · 대기 중)",
+      idle: a.running ? "앱은 켜져 있지만 연결 설정이 안 됨" : a.configured ? "연결 안 됨 (앱이 꺼져 있음)" : "연결 안 됨" })[st] + (n ? ` · 작업 탭 ${n}개` : "") + "\n누르면 작업 탭 보기·멈춤·연결 설정";
     b.onclick = () => { const r = b.getBoundingClientRect(); window.api.aiMenu(a.name, r.left, r.bottom + 4); };
     box.append(b);
   }

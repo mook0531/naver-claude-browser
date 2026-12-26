@@ -210,7 +210,8 @@ body.html-full #tabbar, body.html-full #toolbar, body.html-full #bookmarks, body
 .msg.assistant[data-ai]::before { content: attr(data-ai); display: block; font-size: 11px; color: #80868b; margin-bottom: 2px; }
 
 /* 연결된 AI는 이름표처럼 크게 */
-.ai-chip:not(.idle) { width: auto; padding: 0 9px 0 5px; border-radius: 14px; gap: 5px; display: flex; background: color-mix(in srgb, var(--ai) 12%, white); border: 1px solid color-mix(in srgb, var(--ai) 45%, white); }
+.ai-chip:not(.idle):not(.on) { width: auto; padding: 0 9px 0 5px; border-radius: 14px; gap: 5px; display: flex; background: color-mix(in srgb, var(--ai) 12%, white); border: 1px solid color-mix(in srgb, var(--ai) 45%, white); }
 .ai-name { font: 600 12px system-ui, sans-serif; color: #202124; white-space: nowrap; }
-.ai-chip:not(.idle) .ai-dot { position: static; border: 0; }
+.ai-chip:not(.idle):not(.on) .ai-dot { position: static; border: 0; }
+.ai-chip.on .ai-dot { background: #1e8e3e; }
 #panel-head { border-bottom: 2px solid var(--ai-accent, #d97757); }
