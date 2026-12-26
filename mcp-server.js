@@ -298,6 +298,8 @@ function startMcpServer({ userDataDir, onActivity = () => {} }) {
     // 요청마다 새 서버/전송 객체 (상태 없는 방식)
     const port = httpServer.address().port;
     const sid = String(req.headers["x-claude-session"] || "").slice(0, 80) || null;
+    const client = /^chatgpt$/i.test(String(req.headers["x-client-name"] || "")) ? "ChatGPT" : "Claude";
+    if (sid) b.setSessionClient(sid, client);
     const server = buildServer(onActivity, sid);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,

@@ -23,7 +23,9 @@ const sessions = new Map(); // sid -> { tabId, lastUsed, no, color }
 // 대화마다 이름(Claude 1, 2…)과 색을 붙여 탭에 표시한다 (사용자 탭과 Claude 작업 공간 구분)
 const COLORS = ["#1a73e8", "#e8710a", "#188038", "#a142f4", "#d01884", "#007b83"];
 let sessionNo = 0;
-const newSession = (tabId) => { const no = ++sessionNo; return { tabId, lastUsed: Date.now(), no, color: COLORS[(no - 1) % COLORS.length] }; };
+const clientOf = new Map(); // sid -> "Claude" | "ChatGPT"
+const setSessionClient = (sid, c) => { clientOf.set(sid, c); const v = sessions.get(sid); if (v) v.client = c; };
+const newSession = (tabId, sid) => { const no = ++sessionNo; return { tabId, lastUsed: Date.now(), no, color: COLORS[(no - 1) % COLORS.length], client: clientOf.get(sid) || "Claude" }; };
 // 사용자가 멈춘 대화: 다시 맡길 때까지 모든 도구가 멈춘다. resumed: 다시 맡긴 뒤 첫 결과에 안내를 붙인다
 const paused = new Set(), resumed = new Set();
 let onChange = () => {}; // main.js: 탭 막대 다시 그리기
@@ -35,7 +37,7 @@ function ownerOf(tabId) {
   const sid = sidOfTab(tabId) || [...paused].find((s) => sessions.get(s) && sessions.get(s).tabId === tabId);
   if (!sid) return null;
   const v = sessions.get(sid);
-  return { name: `Claude ${v.no}`, color: v.color, lastUsed: v.lastUsed, paused: paused.has(sid) };
+  return { name: `${v.client || "Claude"} ${v.no}`, color: v.color, lastUsed: v.lastUsed, paused: paused.has(sid) };
 }
 function pauseTab(tabId) { const sid = sidOfTab(tabId); if (!sid) return false; paused.add(sid); resumed.delete(sid); onChange(); return true; }
 function resumeTab(tabId) {
@@ -61,7 +63,7 @@ function bindSession(id) {
   if (!c || !c.sid) return;
   const t = needTabs().get(id);
   const prev = sessions.get(c.sid);
-  sessions.set(c.sid, prev ? { ...prev, tabId: id, lastUsed: Date.now() } : newSession(id));
+  sessions.set(c.sid, prev ? { ...prev, tabId: id, lastUsed: Date.now() } : newSession(id, c.sid));
   c.id = id;
   onChange();
   if (t) c.wc = t.wc;
@@ -77,7 +79,7 @@ async function resolveSession(sid, { preferCurrent = false } = {}) {
   if (hiddenMode() && !preferCurrent) id = await tabsApi.openWindow(undefined, { hidden: true }); // 숨은 작업 창에서
   else if (!id || !tabsApi.get(id) || otherSessionOn(id, sid)) id = await tabsApi.openWindow();
   else if (startInNewTab() && !preferCurrent && !blank && !ownedByAnyone(id)) id = await tabsApi.open(undefined, id); // 사용자의 탭은 그대로 두고 새 탭에서
-  sessions.set(sid, s ? { ...s, tabId: id, lastUsed: Date.now() } : newSession(id));
+  sessions.set(sid, s ? { ...s, tabId: id, lastUsed: Date.now() } : newSession(id, sid));
   onChange();
   return id;
 }
@@ -595,7 +597,7 @@ async function screenshot(region) {
 async function pauseAwareSleep(ms) { const end = Date.now() + ms; while (Date.now() < end) { ready(); await sleep(Math.min(100, end - Date.now())); } ready(); }
 
 module.exports = {
-  pauseAwareSleep, waitFor, setOnSessionChange, ownerOf, pauseTab, resumeTab, isPaused, takeResumedNote, PAUSED_MSG,
+  setSessionClient, pauseAwareSleep, waitFor, setOnSessionChange, ownerOf, pauseTab, resumeTab, isPaused, takeResumedNote, PAUSED_MSG,
   setStartPolicy: (fn) => { startInNewTab = fn; },
   setHiddenPolicy: (fn) => { hiddenMode = fn; },
   setOnNeedUser: (fn) => { needUser = fn; },

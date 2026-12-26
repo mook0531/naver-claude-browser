@@ -912,7 +912,8 @@ ipcMain.handle("bm:choose-folder", (e, id, x, y) => new Promise((resolve) => {
 }));
 
 // 크롬 북마크 가져오기: 크롬의 모든 프로필에 있는 Bookmarks 파일(JSON)을 읽어 중복 없이 추가
-function chromeBookmarkFiles() { return chromeProfileFiles("Bookmarks"); }
+// 크롬에 로그인해 쓰면(동기화를 켜지 않은 경우) 새 북마크가 'AccountBookmarks' 파일에 따로 저장되므로 둘 다 읽는다
+function chromeBookmarkFiles() { return [...chromeProfileFiles("Bookmarks"), ...chromeProfileFiles("AccountBookmarks")]; }
 function chromeProfileFiles(name) {
   const home = require("os").homedir();
   const roots = process.platform === "win32"
@@ -979,7 +980,7 @@ function syncChromeBookmarks(force = false) {
   let res = { found: 0, added: 0 };
   if (fresh.size) res = bm.mergeChrome(seen ? onlyUrls(roots, fresh) : roots);
   fs.writeFileSync(chromeSeenPath(), JSON.stringify([...now]));
-  if (res.added) logger.log("INFO", `크롬 북마크 자동 맞추기: ${res.added}개 추가`);
+  logger.log("INFO", `크롬 북마크 자동 맞추기: 파일 ${files.length}개(${files.map((f) => path.basename(path.dirname(f)) + "/" + path.basename(f)).join(", ")}), 크롬 주소 ${now.size}개, 새로 생긴 주소 ${fresh.size}개, 추가 ${res.added}개`);
   return res;
 }
 function startChromeSync() {

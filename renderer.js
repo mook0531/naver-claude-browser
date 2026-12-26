@@ -59,7 +59,7 @@ function renderTabs() {
       el.style.setProperty("--claude-color", t.claude.color);
       const badge = document.createElement("span");
       badge.className = "claude-badge";
-      badge.textContent = narrow ? "🤖" : "🤖 " + t.claude.name.replace("Claude ", "");
+      badge.textContent = narrow ? "🤖" : "🤖 " + t.claude.name.replace("Claude ", "").replace("ChatGPT ", "GPT ");
       el.title = `${t.claude.name}의 작업 탭${t.claude.paused ? " (멈춤)" : t.working ? " · " + t.working : ""}\n` + el.title;
       el.append(badge);
     }
