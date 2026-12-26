@@ -812,3 +812,15 @@ onEnterAfterIme($("question"), () => send($("question").value), true);
 document.querySelectorAll("#quick button").forEach((b) => (b.onclick = () => send(b.dataset.q)));
 $("stop").onclick = () => current && window.api.abort(current.requestId);
 $("clear").onclick = () => { if (current) return; history = []; $("chat").innerHTML = ""; setStatus("새 대화를 시작합니다."); };
+
+// ---------- 자동 업데이트 알림 ----------
+function showUpdate(r) {
+  if (!r) return;
+  $("update-text").textContent = `🔄 새 버전 v${r.version}이 준비됐습니다.` + (r.notes ? " " + r.notes.split("\n")[0].replace(/^- /, "").slice(0, 80) : "");
+  $("update-bar").title = r.notes || "";
+  $("update-bar").hidden = false;
+}
+window.api.onUpdateReady(showUpdate);
+window.api.updateStatus().then(showUpdate);
+$("update-now").onclick = () => { $("update-text").textContent = "업데이트하는 중입니다. 잠시 뒤 다시 켜집니다..."; window.api.updateNow(); };
+$("update-later").onclick = () => { $("update-bar").hidden = true; };

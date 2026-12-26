@@ -14,7 +14,8 @@ const distDir = path.join(electronDir, "dist");
 function installed() {
   try {
     return fs.readFileSync(path.join(electronDir, "path.txt"), "utf8") === platformPath &&
-      fs.existsSync(path.join(distDir, platformPath));
+      fs.existsSync(path.join(distDir, platformPath)) &&
+      fs.readFileSync(path.join(distDir, "version"), "utf8").trim().replace(/^v/, "") === version; // 업데이트로 버전이 바뀌면 다시 받는다
   } catch {
     return false;
   }

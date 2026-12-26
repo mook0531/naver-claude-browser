@@ -166,3 +166,11 @@ body.html-full #tabbar, body.html-full #toolbar, body.html-full #bookmarks, body
   #claude-bar button { background: #303134; border-color: #5f6368; }
 }
 #claude-bar.paused #claude-dot { background: #80868b; }
+
+/* ---------- 업데이트 알림 ---------- */
+#update-bar { display: flex; align-items: center; gap: 8px; padding: 5px 10px; font-size: 13px; background: #e6f4ea; color: #0d652d; border-bottom: 1px solid #ceead6; }
+#update-bar[hidden] { display: none; }
+#update-bar .grow { flex: 1; }
+#update-bar button { border: 1px solid #ceead6; background: #fff; color: inherit; border-radius: 14px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
+#update-bar button.primary { background: #188038; color: #fff; border-color: #188038; }
+@media (prefers-color-scheme: dark) { #update-bar { background: #1e3a2a; color: #81c995; border-bottom-color: #2d5a3d; } #update-bar button { background: #303134; border-color: #5f6368; } }

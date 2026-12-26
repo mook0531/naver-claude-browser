@@ -1,5 +1,6 @@
 // 메인 프로세스: 창 생성, API 키 보관, Claude 호출
-const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, screen, dialog, Menu, shell, clipboard, webContents } = require("electron");
+const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, screen, dialog, Menu, shell, clipboard, webContents, net } = require("electron");
+const { createUpdater } = require("./updater");
 const path = require("path");
 const fs = require("fs");
 const Anthropic = require("@anthropic-ai/sdk");
@@ -19,6 +20,39 @@ logger.log("INFO", `앱 시작 v${require("./package.json").version}, Electron $
 process.on("uncaughtException", (e) => { logger.log("ERROR", "처리되지 않은 오류:", e); console.error(e); });
 process.on("unhandledRejection", (e) => { logger.log("ERROR", "처리되지 않은 비동기 오류:", e); });
 const APP_VERSION = require("./package.json").version;
+// ---------- 자동 업데이트 ----------
+let updater = null;
+const autoUpdateOn = () => loadPrefs().autoUpdate !== false;
+function startUpdater() {
+  updater = createUpdater({
+    appDir: __dirname, userDataDir: app.getPath("userData"), currentVersion: require("./package.json").version,
+    fetchFn: (u) => net.fetch(u, { cache: "no-store" }), log: (...a) => logger.log(...a),
+    onReady: (r) => { for (const w of allWins()) sendTo(w, "update:ready", { version: r.version, notes: r.notes }); },
+  });
+  const tick = () => { if (autoUpdateOn()) updater.check().catch((e) => logger.log("INFO", "업데이트 확인:", e.message)); };
+  setTimeout(tick, 15000);
+  setInterval(tick, 60 * 60 * 1000); // 1시간마다
+}
+async function checkUpdateWithDialog(win) {
+  try {
+    const r = await updater.check({ manual: true });
+    if (r.latest) return dialog.showMessageBox(win, { type: "info", message: `최신 버전입니다 (v${require("./package.json").version}).`, buttons: ["확인"], noLink: true });
+    if (updater.devCheckout) return dialog.showMessageBox(win, { type: "info", message: `새 버전 v${r.ready.version}이 있습니다.`, detail: "개발용 폴더(git)라서 자동으로 덮어쓰지 않습니다.", buttons: ["확인"], noLink: true });
+    askUpdateNow(win);
+  } catch (e) { dialog.showMessageBox(win, { type: "warning", message: "업데이트를 확인하지 못했습니다.", detail: e.message + "\n인터넷 연결을 확인해 주세요.", buttons: ["확인"], noLink: true }); }
+}
+async function askUpdateNow(win) {
+  const r = updater && updater.getReady();
+  if (!r) return;
+  const { response } = await dialog.showMessageBox(win, { type: "question", buttons: ["지금 다시 시작해서 업데이트", "나중에 (끌 때 자동 업데이트)"], defaultId: 0, cancelId: 1, noLink: true,
+    message: `새 버전 v${r.version}으로 업데이트할까요?`, detail: (r.notes ? r.notes.slice(0, 900) + "\n\n" : "") + "브라우저가 잠깐 꺼졌다가 다시 켜집니다. 열려 있던 탭은 다시 열어야 할 수 있습니다." });
+  if (response === 0) updateNow();
+}
+function updateNow() { if (updater && updater.applyOnExit(true)) app.quit(); }
+ipcMain.handle("update:status", () => { const r = updater && updater.getReady(); return r && !r.applying && !updater.devCheckout ? { version: r.version, notes: r.notes } : null; });
+ipcMain.on("update:now", () => updateNow());
+app.on("will-quit", () => { const r = updater && updater.getReady(); if (r && !r.applying && autoUpdateOn()) updater.applyOnExit(false); }); // '나중에'를 골랐으면 끌 때 적용
+
 function showVersion(win) {
   let notes = "";
   try { notes = (fs.readFileSync(path.join(__dirname, "CHANGELOG.md"), "utf8").split(/\n## /)[1] || "").trim(); } catch {}
@@ -528,6 +562,8 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
     { type: "separator" },
     { label: "도움말", submenu: [
       { label: "버전 정보", click: () => showVersion(info.win) },
+      { label: "업데이트 확인", click: () => checkUpdateWithDialog(info.win) },
+      { label: "자동 업데이트", type: "checkbox", checked: autoUpdateOn(), click: (m) => savePrefs({ ...loadPrefs(), autoUpdate: m.checked }) },
       { label: "오류 보고서 만들기", click: () => makeReport(info.win) },
       { label: "기록 폴더 열기", click: () => shell.openPath(path.join(app.getPath("userData"), "logs")) },
     ] },
@@ -1448,6 +1484,7 @@ if (!app.requestSingleInstanceLock()) {
     buildMenu();
     // Claude가 도구를 쓰려고 켠 경우: 하던 작업을 가로채지 않게 포커스 없이 띄운다
     createWindow(undefined, { background: process.argv.includes("--from-claude") });
+    startUpdater();
     // Claude 데스크톱 앱이 이 브라우저를 조작할 수 있게 MCP 서버 시작
     startMcpServer({
       userDataDir: app.getPath("userData"),

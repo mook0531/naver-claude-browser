@@ -10,7 +10,9 @@ if errorlevel 1 goto nonode
 
 echo.
 echo [1/3] Installing the browser (first time: a few minutes)...
-if exist "node_modules\@modelcontextprotocol\sdk\package.json" if exist "node_modules\electron\dist\electron.exe" goto shortcut
+rem Skip only when installed parts match package-lock.json (versions change on update)
+node scripts\deps-ok.js
+if not errorlevel 1 goto shortcut
 if exist "node_modules\electron" rmdir /s /q "node_modules\electron"
 call npm install
 if errorlevel 1 goto fail

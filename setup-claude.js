@@ -59,8 +59,9 @@ function desktopConfigs() {
   return dirs.map((d) => path.join(d, "claude_desktop_config.json"));
 }
 
+const AUTO = process.argv.includes("--auto"); // 자동 업데이트에서 부를 때: 묻지 않고 플러그인만 새로 고침
 (async () => {
-  while (claudeRunning()) {
+  while (!AUTO && claudeRunning()) {
     console.log("\nClaude 앱이 실행 중입니다. 먼저 Claude 앱을 완전히 종료해 주세요.");
     console.log("  작업 표시줄 오른쪽 아래 트레이의 Claude 아이콘 우클릭 → 종료");
     console.log("  (또는 Ctrl+Shift+Esc → 작업 관리자 → Claude → 작업 끝내기)");
@@ -87,6 +88,10 @@ function desktopConfigs() {
     r = claude(["plugin", "marketplace", "update", MARKETPLACE]);
   }
   console.log("  " + (r.out.split("\n").pop() || "마켓플레이스 등록"));
+  if (AUTO) { // 이미 설치돼 있으면 새 버전으로 갱신
+    const u = claude(["plugin", "update", `${SERVER_NAME}@${MARKETPLACE}`]);
+    console.log("  " + (u.out.split("\n").pop() || ""));
+  }
   r = claude(["plugin", "install", `${SERVER_NAME}@${MARKETPLACE}`, "--scope", "user"]);
   console.log("  " + (r.out.split("\n").pop() || ""));
   const list = claude(["plugin", "list"]);
