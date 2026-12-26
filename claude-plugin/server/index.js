@@ -31,7 +31,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // 이 연결 다리 = Claude 대화 하나. 대화마다 브라우저에서 자기 작업 탭을 갖도록 식별자를 붙여 보낸다.
 const SESSION_ID = require("crypto").randomUUID();
 // 어떤 AI 앱이 연결했는지 (Claude / ChatGPT) — 브라우저 탭 이름표에 쓴다
-let CLIENT = /--client=chatgpt/i.test(process.argv.join(" ")) ? "ChatGPT" : "";
+const ARGS = process.argv.join(" ");
+let CLIENT = /--client=chatgpt/i.test(ARGS) ? "ChatGPT" : /--client=antigravity/i.test(ARGS) ? "Antigravity" : "";
 
 function readInfo() {
   try { return JSON.parse(fs.readFileSync(INFO_PATH, "utf8")); } catch { return null; }
@@ -137,7 +138,7 @@ async function handle(msg) {
     if (method === "initialize") {
       clientProtocol = msg.params && msg.params.protocolVersion;
       const n = (msg.params && msg.params.clientInfo && msg.params.clientInfo.name) || "";
-      if (!CLIENT) CLIENT = /codex|chatgpt|openai/i.test(n) ? "ChatGPT" : "Claude";
+      if (!CLIENT) CLIENT = /codex|chatgpt|openai/i.test(n) ? "ChatGPT" : /antigravity|gemini|agy/i.test(n) ? "Antigravity" : "Claude";
     }
     const cached = readCache()[key];
     if (running || !cached) { // 켜져 있으면 최신 답을 받아 저장 (처음 한 번은 저장본이 없어 앱을 켬)

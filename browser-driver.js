@@ -24,7 +24,18 @@ const sessions = new Map(); // sid -> { tabId, lastUsed, no, color }
 const COLORS = ["#1a73e8", "#e8710a", "#188038", "#a142f4", "#d01884", "#007b83"];
 let sessionNo = 0;
 const clientOf = new Map(); // sid -> "Claude" | "ChatGPT"
-const setSessionClient = (sid, c) => { clientOf.set(sid, c); const v = sessions.get(sid); if (v) v.client = c; };
+const clientSeen = new Map(); // "Claude" | "ChatGPT" | "Antigravity" -> 마지막으로 요청이 온 시각 (툴바의 연결 표시)
+const setSessionClient = (sid, c) => {
+  if (sid) { clientOf.set(sid, c); const v = sessions.get(sid); if (v) v.client = c; }
+  const was = clientSeen.get(c); clientSeen.set(c, Date.now());
+  if (!was || Date.now() - was > 30000) onChange(); // 새로 연결됐거나 한동안 조용했다면 툴바 다시 그리기
+};
+// 툴바 연결 표시용: AI별 마지막 요청 시각과 대화(작업 탭) 목록
+const aiStatus = () => ({
+  seen: Object.fromEntries(clientSeen),
+  sessions: [...sessions.entries()].filter(([s, v]) => Date.now() - v.lastUsed < IDLE_MS || paused.has(s))
+    .map(([s, v]) => ({ sid: s, no: v.no, color: v.color, client: v.client || "Claude", tabId: v.tabId, lastUsed: v.lastUsed, paused: paused.has(s) })),
+});
 const newSession = (tabId, sid) => { const no = ++sessionNo; return { tabId, lastUsed: Date.now(), no, color: COLORS[(no - 1) % COLORS.length], client: clientOf.get(sid) || "Claude" }; };
 // 사용자가 멈춘 대화: 다시 맡길 때까지 모든 도구가 멈춘다. resumed: 다시 맡긴 뒤 첫 결과에 안내를 붙인다
 const paused = new Set(), resumed = new Set();
@@ -597,7 +608,7 @@ async function screenshot(region) {
 async function pauseAwareSleep(ms) { const end = Date.now() + ms; while (Date.now() < end) { ready(); await sleep(Math.min(100, end - Date.now())); } ready(); }
 
 module.exports = {
-  setSessionClient, pauseAwareSleep, waitFor, setOnSessionChange, ownerOf, pauseTab, resumeTab, isPaused, takeResumedNote, PAUSED_MSG,
+  setSessionClient, aiStatus, pauseAwareSleep, waitFor, setOnSessionChange, ownerOf, pauseTab, resumeTab, isPaused, takeResumedNote, PAUSED_MSG,
   setStartPolicy: (fn) => { startInNewTab = fn; },
   setHiddenPolicy: (fn) => { hiddenMode = fn; },
   setOnNeedUser: (fn) => { needUser = fn; },

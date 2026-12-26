@@ -179,3 +179,23 @@ body.html-full #tabbar, body.html-full #toolbar, body.html-full #bookmarks, body
 #ext-actions { display: flex; align-items: center; gap: 2px; }
 #ext-actions::part(action) { width: 28px; height: 28px; border-radius: 50%; background-size: 16px; }
 #ext-actions::part(action):hover { background-color: rgba(60,64,67,.08); }
+
+/* ---------- 연결된 AI 표시 ---------- */
+#ai-chips { display: flex; align-items: center; gap: 2px; margin-left: 4px; }
+.ai-chip { position: relative; width: 28px; height: 28px; border: 0; border-radius: 50%; background: transparent; cursor: pointer; display: grid; place-items: center; padding: 0; }
+.ai-chip:hover { background: rgba(60,64,67,.08); }
+.ai-mark { width: 18px; height: 18px; border-radius: 50%; background: var(--ai); color: #fff; font: 700 11px/18px system-ui, sans-serif; text-align: center; }
+.ai-chip.idle .ai-mark { filter: grayscale(1); opacity: .45; }
+.ai-dot { position: absolute; right: 3px; bottom: 3px; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid #fff; background: #9aa0a6; }
+.ai-chip.live .ai-dot { background: #1e8e3e; }
+.ai-chip.working .ai-dot { background: #e8710a; animation: ai-pulse 1s ease-in-out infinite; }
+.ai-chip.paused .ai-dot { background: #80868b; }
+.ai-chip.idle .ai-dot { display: none; }
+@keyframes ai-pulse { 50% { transform: scale(1.35); opacity: .6; } }
+/* 업데이트 확인 버튼 */
+#ver-btn { position: relative; }
+#ver-btn.checking svg { animation: ver-spin 1s linear infinite; }
+@keyframes ver-spin { to { transform: rotate(360deg); } }
+#ver-dot { position: absolute; right: 5px; top: 5px; width: 8px; height: 8px; border-radius: 50%; display: none; }
+#ver-btn.ready #ver-dot { display: block; background: #1e8e3e; }
+#ver-btn.warn #ver-dot { display: block; background: #f9ab00; }

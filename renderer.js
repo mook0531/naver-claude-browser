@@ -824,3 +824,40 @@ window.api.onUpdateReady(showUpdate);
 window.api.updateStatus().then(showUpdate);
 $("update-now").onclick = () => { $("update-text").textContent = "업데이트하는 중입니다. 잠시 뒤 다시 켜집니다..."; window.api.updateNow(); };
 $("update-later").onclick = () => { $("update-bar").hidden = true; };
+
+// ---------- 연결된 AI 표시 (Claude · ChatGPT · Antigravity) ----------
+const AI_LOOK = { Claude: { mark: "✳", color: "#d97757" }, ChatGPT: { mark: "G", color: "#10a37f" }, Antigravity: { mark: "A", color: "#4285f4" } };
+function renderAi(list) {
+  const box = $("ai-chips"); box.textContent = "";
+  for (const a of list || []) {
+    if (!a.configured && !a.seen) continue; // 연결 설정도, 사용 기록도 없으면 숨김 (⋮ → AI 연결에서 연결)
+    const look = AI_LOOK[a.name] || { mark: a.name[0], color: "#5f6368" };
+    const b = document.createElement("button");
+    const st = a.working ? "working" : a.paused ? "paused" : a.live ? "live" : "idle";
+    b.className = "ai-chip " + st;
+    b.style.setProperty("--ai", look.color);
+    b.innerHTML = `<span class="ai-mark"></span><span class="ai-dot"></span>`;
+    b.querySelector(".ai-mark").textContent = look.mark;
+    const n = a.sessions.length;
+    b.title = `${a.name}: ` + ({ working: "작업 중", paused: "멈춤", live: "연결됨", idle: a.seen ? "대기 중" : "연결 설정됨 (아직 사용 안 함)" })[st] + (n ? ` · 작업 탭 ${n}개` : "") + "\n누르면 작업 탭 보기·멈춤·연결 설정";
+    b.onclick = () => { const r = b.getBoundingClientRect(); window.api.aiMenu(a.name, r.left, r.bottom + 4); };
+    box.append(b);
+  }
+}
+window.api.onAiState(renderAi);
+window.api.aiState().then(renderAi);
+
+// ---------- 업데이트 확인 버튼 ----------
+function renderVer(u) {
+  if (!u) return;
+  const b = $("ver-btn"), when = u.at ? new Date(u.at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }) : "";
+  b.classList.toggle("checking", !!u.checking);
+  b.classList.toggle("ready", !!u.ready);
+  b.classList.toggle("warn", !u.ready && !!u.error);
+  b.title = `현재 버전 v${u.version}\n` + (u.checking ? "업데이트 확인 중..." : u.ready ? `새 버전 v${u.ready} 준비됨 — 누르면 업데이트` :
+    u.error ? `마지막 확인 실패 (${when}): 인터넷 연결 확인` : u.at ? `최신 버전입니다 (마지막 확인 ${when})` : "누르면 지금 업데이트 확인");
+}
+$("ver-btn").onclick = () => window.api.updateCheck();
+window.api.onUpdateInfo(renderVer);
+window.api.onUpdateReady(() => window.api.updateInfo().then(renderVer));
+window.api.updateInfo().then(renderVer);

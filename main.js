@@ -32,13 +32,28 @@ function startUpdater() {
     fetchFn: (u) => net.fetch(u, { cache: "no-store" }), log: (...a) => logger.log(...a),
     onReady: (r) => { for (const w of allWins()) sendTo(w, "update:ready", { version: r.version, notes: r.notes }); },
   });
-  const tick = () => { if (autoUpdateOn()) updater.check().catch((e) => logger.log("INFO", "업데이트 확인:", e.message)); };
+  const tick = () => { if (autoUpdateOn()) trackedCheck().catch((e) => logger.log("INFO", "업데이트 확인:", e.message)); };
   setTimeout(tick, 15000);
   setInterval(tick, 60 * 60 * 1000); // 1시간마다
 }
+// 마지막 업데이트 확인 결과 (툴바의 업데이트 버튼에 표시)
+let lastUpdateCheck = { at: 0, latest: null, error: "" , checking: false };
+const pushUpdateInfo = () => { for (const w of allWins()) sendTo(w, "update:info", updateInfo()); };
+function updateInfo() {
+  const r = updater && updater.getReady();
+  return { version: require("./package.json").version, ...lastUpdateCheck, ready: r && !r.applying && !updater.devCheckout ? r.version : "" };
+}
+async function trackedCheck(opts) {
+  lastUpdateCheck.checking = true; pushUpdateInfo();
+  try { const r = await updater.check(opts); lastUpdateCheck = { at: Date.now(), latest: !!r.latest, error: "", checking: false }; return r; }
+  catch (e) { lastUpdateCheck = { ...lastUpdateCheck, at: Date.now(), error: e.message, checking: false }; throw e; }
+  finally { pushUpdateInfo(); }
+}
+ipcMain.handle("update:info", () => updateInfo());
+ipcMain.on("update:check", (e) => checkUpdateWithDialog(BrowserWindow.fromWebContents(e.sender)));
 async function checkUpdateWithDialog(win) {
   try {
-    const r = await updater.check({ manual: true });
+    const r = await trackedCheck({ manual: true });
     if (r.latest) return dialog.showMessageBox(win, { type: "info", message: `최신 버전입니다 (v${require("./package.json").version}).`, buttons: ["확인"], noLink: true });
     if (updater.devCheckout) return dialog.showMessageBox(win, { type: "info", message: `새 버전 v${r.ready.version}이 있습니다.`, detail: "개발용 폴더(git)라서 자동으로 덮어쓰지 않습니다.", buttons: ["확인"], noLink: true });
     askUpdateNow(win);
@@ -311,7 +326,78 @@ function tabState(info) {
 const pushState = (info) => sendTo(info, "tabs:state", tabState(info));
 const claudeWorking = new Map(); // tabId -> Claude가 지금 하고 있는 동작 이름
 let pushAllTimer = null;
-const pushAllSoon = () => { clearTimeout(pushAllTimer); pushAllTimer = setTimeout(() => { allWins().forEach(pushState); updateTray(); }, 50); };
+const pushAllSoon = () => { clearTimeout(pushAllTimer); pushAllTimer = setTimeout(() => { allWins().forEach(pushState); updateTray(); pushAiState(); }, 50); };
+
+// ---------- AI 연결 표시 (Claude · ChatGPT · Antigravity): 툴바에 확장 아이콘처럼 ----------
+const AI_CLIENTS = ["Claude", "ChatGPT", "Antigravity"];
+const AI_LIVE_MS = 10 * 60000; // 10분 안에 요청이 왔으면 "연결됨"
+function aiConfigured(name) {
+  const home = require("os").homedir();
+  const has = (f) => { try { return fs.readFileSync(f, "utf8").includes("naver-browser"); } catch { return false; } };
+  if (name === "Claude") return true; // 이 브라우저의 기본 연결 (설치할 때 플러그인 등록)
+  if (name === "ChatGPT") return has(path.join(process.env.CODEX_HOME || path.join(home, ".codex"), "config.toml"));
+  return has(path.join(home, ".gemini", "config", "mcp_config.json")) || has(path.join(home, ".gemini", "antigravity", "mcp_config.json"));
+}
+function aiState() {
+  const st = driver.aiStatus(), now = Date.now();
+  return AI_CLIENTS.map((name) => {
+    const seen = st.seen[name] || 0, ss = st.sessions.filter((s) => s.client === name);
+    const working = ss.some((s) => claudeWorking.has(s.tabId));
+    const live = now - seen < AI_LIVE_MS;
+    return { name, configured: aiConfigured(name), seen, live, working, paused: ss.length > 0 && ss.every((s) => s.paused),
+      sessions: ss.map((s) => ({ no: s.no, color: s.color, paused: s.paused, tabId: s.tabId })) };
+  });
+}
+let aiCache = "";
+function pushAiState() {
+  const s = aiState(), j = JSON.stringify(s);
+  if (j === aiCache) return; aiCache = j;
+  for (const w of allWins()) sendTo(w, "ai:state", s);
+}
+setInterval(pushAiState, 30000); // "연결됨" → "대기" 전환
+ipcMain.handle("ai:state", () => aiState());
+const AI_SETUP = { ChatGPT: "setup-chatgpt.js", Antigravity: "setup-antigravity.js" };
+function runAiSetup(name, remove, win) {
+  const { spawnSync } = require("child_process");
+  const w = spawnSync(process.platform === "win32" ? "where" : "which", ["node"], { encoding: "utf8", windowsHide: true });
+  const node = (w.stdout || "").split(/\r?\n/).find((l) => l.trim());
+  if (!node) return dialog.showMessageBox(win, { type: "warning", message: "Node.js를 찾지 못했습니다.", detail: `'${name}연결(Windows).bat' 파일을 실행해 주세요.`, buttons: ["확인"], noLink: true });
+  const r = spawnSync(node.trim(), [path.join(__dirname, AI_SETUP[name]), ...(remove ? ["--remove"] : [])], { encoding: "utf8", windowsHide: true, timeout: 20000 });
+  logger.log("INFO", `${name} 연결 ${remove ? "해제" : "설정"}: 종료 코드 ${r.status}`);
+  aiCache = ""; pushAiState();
+  dialog.showMessageBox(win, { type: r.status === 0 ? "info" : "warning", buttons: ["확인"], noLink: true,
+    message: r.status === 0 ? (remove ? `${name} 연결을 지웠습니다.` : `${name}에 연결했습니다.`) : `${name} 연결에 실패했습니다.`,
+    detail: r.status === 0 ? (remove ? "" : `${name} 앱을 완전히 종료했다가 다시 실행하면 이 브라우저를 쓸 수 있습니다.`) : (r.stderr || r.stdout || "").slice(0, 600) });
+}
+const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "방금" : m < 60 ? `${m}분 전` : `${Math.round(m / 60)}시간 전`; };
+ipcMain.on("ai:menu", (e, name, x, y) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  const a = aiState().find((c) => c.name === name);
+  if (!a || !win) return;
+  const status = a.working ? "작업 중" : a.paused ? "멈춤" : a.live ? "연결됨" : a.configured ? (a.seen ? `대기 중 (마지막 사용 ${ago(a.seen)})` : "연결 설정됨 · 아직 사용 안 함") : "연결 안 됨";
+  const items = [{ label: `${name}: ${status}`, enabled: false }];
+  if (a.sessions.length) {
+    items.push({ type: "separator" });
+    for (const s of a.sessions) {
+      const t = tabMap.get(s.tabId);
+      const title = t && !t.wc.isDestroyed() ? (t.wc.getTitle() || displayUrl(t.wc.getURL())).slice(0, 40) : "(닫힌 탭)";
+      items.push({ label: `🤖 ${name} ${s.no}${s.paused ? " (멈춤)" : ""} — ${title}`, enabled: !!t, click: () => {
+        const info = wins.get(t.winId); if (!info) return;
+        if (info.claudeWork) showWorkWindow(info); else { info.win.show(); info.win.focus(); }
+        activateTab(info, s.tabId);
+      } });
+    }
+    const running = a.sessions.filter((s) => !s.paused);
+    if (running.length) items.push({ label: `${name} 작업 모두 멈춤`, click: () => { for (const s of running) { driver.pauseTab(s.tabId); claudeWorking.delete(s.tabId); } pushAllSoon(); } });
+    else items.push({ label: `${name}에게 다시 맡기기`, click: () => { for (const s of a.sessions) driver.resumeTab(s.tabId); pushAllSoon(); } });
+  }
+  items.push({ type: "separator" });
+  if (AI_SETUP[name]) {
+    if (!a.configured) items.push({ label: `${name}에 연결하기...`, click: () => runAiSetup(name, false, win) });
+    else items.push({ label: `${name} 연결 다시 설정`, click: () => runAiSetup(name, false, win) }, { label: `${name} 연결 해제`, click: () => runAiSetup(name, true, win) });
+  } else items.push({ label: "Claude 앱에서 'naver-browser' 도구로 이 브라우저를 씁니다", enabled: false });
+  Menu.buildFromTemplate(items).popup({ window: win, x: Math.round(x), y: Math.round(y) });
+});
 driver.setOnSessionChange(pushAllSoon);
 // ---------- 숨어서 작업 (Ego Lite처럼) + 트레이 아이콘 ----------
 const hiddenOn = () => loadPrefs().claudeHidden !== false;
@@ -603,6 +689,11 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
     { type: "separator" },
     { label: "비밀번호 관리자", click: cmd("passwords") },
     { label: "저장된 작업 (Claude)", click: cmd("skills") },
+    { label: "AI 연결", submenu: [
+      { label: "Claude: 기본 연결 (설치할 때 등록됨)", enabled: false },
+      { label: aiConfigured("ChatGPT") ? "ChatGPT 연결 다시 설정" : "ChatGPT에 연결하기...", click: () => runAiSetup("ChatGPT", false, info.win) },
+      { label: aiConfigured("Antigravity") ? "Antigravity 연결 다시 설정" : "Google Antigravity에 연결하기...", click: () => runAiSetup("Antigravity", false, info.win) },
+    ] },
     { label: "확장 프로그램", submenu: [
       { label: "확장 프로그램 관리", click: cmd("extensions") },
       { label: "크롬 웹 스토어 열기", click: () => createTab(info, "https://chromewebstore.google.com/category/extensions?hl=ko") },
