@@ -731,9 +731,15 @@ let providers = [], provider = "anthropic";
 const ls = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 const pInfo = () => providers.find((p) => p.id === provider) || { id: provider, name: "Claude", keyHint: "API 키" };
 const aiName = () => pInfo().name;
+const PV_LOOK = { anthropic: ["✳", "#d97757"], openai: ["G", "#10a37f"], gemini: ["✦", "#4285f4"] };
 async function selectProvider(id, { quiet } = {}) {
   if (current) return; // 답변 받는 중에는 바꾸지 않음
   provider = id; ls.set("provider", id);
+  // 고른 AI의 색과 이름으로 대화창·대화창 버튼을 바꾼다
+  const [mark, color] = PV_LOOK[id] || PV_LOOK.anthropic;
+  document.documentElement.style.setProperty("--ai-accent", color);
+  $("toggle-panel").textContent = `${mark} ${pInfo().name} 대화창`;
+  $("question").placeholder = `${pInfo().name}에게 질문하세요 (Ctrl+Enter 전송)`;
   document.querySelectorAll("#provider-tabs .pv").forEach((b) => b.classList.toggle("on", b.dataset.p === id));
   $("key").placeholder = pInfo().keyHint || "API 키";
   $("send").textContent = `${aiName()}에게 보내기`;
@@ -859,8 +865,11 @@ function renderAi(list) {
     const st = a.working ? "working" : a.paused ? "paused" : a.live ? "live" : "idle";
     b.className = "ai-chip " + st;
     b.style.setProperty("--ai", look.color);
-    b.innerHTML = `<span class="ai-mark"></span><span class="ai-dot"></span>`;
+    b.innerHTML = `<span class="ai-mark"></span><span class="ai-name"></span><span class="ai-dot"></span>`;
     b.querySelector(".ai-mark").textContent = look.mark;
+    // 연결된(쓰는 중인) AI는 이름까지 보이게
+    const many = (list || []).filter((x) => x.live || x.working || x.paused).length > 1; // 여러 개면 자리를 덜 차지하게 이름만
+    b.querySelector(".ai-name").textContent = st === "idle" ? "" : `${a.name}${st === "working" ? " 작업 중" : st === "paused" ? " 멈춤" : many ? "" : " 연결됨"}`;
     const n = a.sessions.length;
     b.title = `${a.name}: ` + ({ working: "작업 중", paused: "멈춤", live: "연결됨", idle: a.seen ? "대기 중" : "연결 설정됨 (아직 사용 안 함)" })[st] + (n ? ` · 작업 탭 ${n}개` : "") + "\n누르면 작업 탭 보기·멈춤·연결 설정";
     b.onclick = () => { const r = b.getBoundingClientRect(); window.api.aiMenu(a.name, r.left, r.bottom + 4); };

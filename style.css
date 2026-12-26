@@ -28,7 +28,7 @@ button:hover { background: #eef; }
 #views { flex: 1; min-height: 0; background: #fff; }
 body.panel-hidden #panel { display: none; }
 #collapse-panel { font-weight: 700; }
-#toggle-panel.on { background: #fbe9e2; border-color: #d97757; }
+#toggle-panel.on { background: color-mix(in srgb, var(--ai-accent, #d97757) 14%, white); border-color: var(--ai-accent, #d97757); color: #202124; }
 #panel { width: 420px; display: flex; flex-direction: column; border-left: 1px solid #ddd; background: #fff; }
 #panel-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid #eee; }
 #model { font: inherit; padding: 3px; border: 1px solid #ccd; border-radius: 6px; }
@@ -48,7 +48,7 @@ body.panel-hidden #panel { display: none; }
 #question { width: 100%; resize: vertical; font: inherit; padding: 6px; border: 1px solid #ccd; border-radius: 6px; }
 #actions { display: flex; align-items: center; gap: 6px; }
 #status { flex: 1; color: #888; font-size: 12px; }
-#send { background: #d97757; color: #fff; border-color: #d97757; }
+#send { background: var(--ai-accent, #d97757); color: #fff; border-color: var(--ai-accent, #d97757); }
 #send:disabled { opacity: .5; }
 
 /* ---- 북마크 막대 (크롬과 같은 모양) ---- */
@@ -208,3 +208,9 @@ body.html-full #tabbar, body.html-full #toolbar, body.html-full #bookmarks, body
 #provider-tabs .pv.on i { filter: none; opacity: 1; }
 #panel-head { flex-wrap: wrap; gap: 6px; }
 .msg.assistant[data-ai]::before { content: attr(data-ai); display: block; font-size: 11px; color: #80868b; margin-bottom: 2px; }
+
+/* 연결된 AI는 이름표처럼 크게 */
+.ai-chip:not(.idle) { width: auto; padding: 0 9px 0 5px; border-radius: 14px; gap: 5px; display: flex; background: color-mix(in srgb, var(--ai) 12%, white); border: 1px solid color-mix(in srgb, var(--ai) 45%, white); }
+.ai-name { font: 600 12px system-ui, sans-serif; color: #202124; white-space: nowrap; }
+.ai-chip:not(.idle) .ai-dot { position: static; border: 0; }
+#panel-head { border-bottom: 2px solid var(--ai-accent, #d97757); }

@@ -361,8 +361,14 @@ function aiState() {
   });
 }
 let aiCache = "";
+const aiWasLive = {};
 function pushAiState() {
   const s = aiState(), j = JSON.stringify(s);
+  // 새로 연결된 AI는 화면 위에 알림으로 크게 알려 준다
+  for (const a of s) {
+    if (a.live && !aiWasLive[a.name]) { logger.log("INFO", `${a.name} 연결됨`); for (const w of allWins()) sendTo(w, "ui:notice", `🟢 ${a.name}이(가) 이 브라우저에 연결되었습니다`); }
+    aiWasLive[a.name] = a.live;
+  }
   if (j === aiCache) return; aiCache = j;
   for (const w of allWins()) sendTo(w, "ai:state", s);
 }
