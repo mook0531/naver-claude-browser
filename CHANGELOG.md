@@ -3,6 +3,9 @@
 버전은 브라우저·Claude 플러그인·확장 프로그램이 모두 같은 번호를 씁니다.
 지금 깔린 버전은 브라우저 창 제목, **Alt → 도움말 → 버전 정보**, `설치(Windows).bat` 마지막 화면에서 볼 수 있습니다.
 
+## 1.10.2
+- claude.ai(웹·휴대폰)에서 쓰기: 'Claude웹연결(Windows).bat'을 실행하면 이 PC에 Claude 작업 세션이 열리고, claude.ai/code나 Claude 앱에서 그 세션을 열어 이 브라우저를 쓸 수 있습니다(Remote Control). 창을 닫으면 연결이 끝납니다.
+
 ## 1.10.1
 - ChatGPT 연결: 'ChatGPT연결(Windows).bat'을 실행하면 ChatGPT 데스크톱 앱에서도 이 브라우저를 쓸 수 있습니다. ChatGPT가 쓰는 탭에는 "🤖 GPT 1" 이름표가 붙습니다.
 - 수정: 크롬에 로그인해 쓰는 경우 새 북마크가 크롬의 다른 파일(AccountBookmarks)에 저장돼 가져오지 못하던 문제. 이제 두 파일을 모두 읽습니다(자동 맞추기·가져오기·똑같이 맞추기 모두).
