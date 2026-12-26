@@ -1319,6 +1319,49 @@ internal("pwRemove", async (e, origin, username) => {
   if (!(await confirmBox(e, "저장된 비밀번호를 삭제할까요?", `${origin}\n아이디: ${username || "(없음)"}`, "삭제"))) return false;
   pwStore.remove(origin, username); return true;
 });
+// 크롬에서 내보낸 비밀번호 CSV 가져오기 (사용자가 파일을 직접 고름). 값은 기록에 남기지 않고 Claude에게도 주지 않는다
+function parseCsv(text) {
+  const rows = []; let row = [], f = "", q = false;
+  text = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === ",") { row.push(f); f = ""; }
+    else if (ch === "\n" || ch === "\r") { if (ch === "\r" && text[i + 1] === "\n") i++; row.push(f); rows.push(row); row = []; f = ""; }
+    else f += ch;
+  }
+  if (f || row.length) { row.push(f); rows.push(row); }
+  return rows.filter((r) => r.some((c) => c !== ""));
+}
+internal("pwImportCsv", async (e) => {
+  const win = winForSender(e.sender);
+  if (!pwStore.available()) { await dialog.showMessageBox(win, { type: "warning", message: "이 PC에서는 비밀번호 암호화를 쓸 수 없어 가져올 수 없습니다.", buttons: ["확인"], noLink: true }); return null; }
+  const pick = await dialog.showOpenDialog(win, { title: "크롬에서 내보낸 비밀번호 파일 (CSV) 선택", defaultPath: app.getPath("downloads"),
+    filters: [{ name: "CSV 파일", extensions: ["csv"] }], properties: ["openFile"] });
+  if (pick.canceled || !pick.filePaths[0]) return null;
+  const file = pick.filePaths[0];
+  let rows;
+  try { rows = parseCsv(fs.readFileSync(file, "utf8")); } catch (err) { await dialog.showMessageBox(win, { type: "error", message: "파일을 읽지 못했습니다.", detail: err.message, buttons: ["확인"], noLink: true }); return null; }
+  const head = (rows.shift() || []).map((h) => h.trim().toLowerCase());
+  const iu = head.indexOf("url"), iname = head.indexOf("username"), ip = head.indexOf("password");
+  if (iu < 0 || ip < 0) { await dialog.showMessageBox(win, { type: "error", message: "크롬 비밀번호 파일 형식이 아닙니다.", detail: "크롬 비밀번호 관리자에서 '비밀번호 내보내기'로 만든 CSV 파일을 골라 주세요.", buttons: ["확인"], noLink: true }); return null; }
+  const items = []; let skipped = 0;
+  for (const r of rows) {
+    let origin = ""; try { const u = new URL(r[iu]); if (/^https?:$/.test(u.protocol)) origin = u.origin; } catch {}
+    if (!origin || !r[ip]) { skipped++; continue; } // 앱(android://) 비밀번호 등은 건너뜀
+    items.push({ origin, username: iname >= 0 ? r[iname] || "" : "", password: r[ip] });
+  }
+  const res = pwStore.importMany(items);
+  logger.log("INFO", `크롬 비밀번호 가져오기: 새로 ${res.added}, 바뀜 ${res.updated}, 같음 ${res.same}, 건너뜀 ${skipped}`);
+  const { response } = await dialog.showMessageBox(win, { type: "info", noLink: true, defaultId: 0, cancelId: 1,
+    buttons: ["CSV 파일 지우기 (권장)", "그대로 두기"],
+    message: `비밀번호 ${items.length}개를 가져왔습니다.`,
+    detail: `새로 추가 ${res.added}개 · 바뀐 비밀번호 ${res.updated}개 · 이미 있음 ${res.same}개${skipped ? ` · 웹사이트가 아니라 건너뜀 ${skipped}개` : ""}\n\n` +
+      "가져온 비밀번호는 이 PC에만 암호화해서 저장했습니다.\n내보낸 CSV 파일에는 비밀번호가 암호화되지 않은 채 들어 있어서 지우는 것이 안전합니다.\n" + file });
+  if (response === 0) { try { fs.rmSync(file, { force: true }); } catch (err) { logger.log("ERROR", "CSV 지우기 실패:", err.message); } }
+  return res;
+});
 internal("pwNeverRemove", (_e, origin) => { pwStore.removeNever(origin); return true; });
 // 저장된 작업(스킬) 화면
 const skillStore = createSkillStore(path.join(app.getPath("userData"), "skills.json"));

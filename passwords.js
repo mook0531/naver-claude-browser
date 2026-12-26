@@ -39,6 +39,21 @@ function createPasswordStore(filePath, safeStorage) {
       d.entries.push({ origin, username, password: enc(password), saved: Date.now(), used: Date.now() });
       save(d);
     },
+    // 여러 개를 한 번에 저장 (크롬에서 내보낸 CSV 가져오기). 같은 사이트·아이디·비밀번호면 건너뛴다
+    importMany(rows) {
+      if (!available()) throw new Error("이 PC에서는 비밀번호 암호화를 쓸 수 없어 가져오지 않았습니다.");
+      const d = load(); let added = 0, updated = 0, same = 0;
+      for (const { origin, username, password } of rows) {
+        const e = d.entries.find((x) => x.origin === origin && x.username === username);
+        if (e) {
+          let old = null; try { old = dec(e.password); } catch {}
+          if (old === password) { same++; continue; }
+          e.password = enc(password); e.saved = Date.now(); updated++;
+        } else { d.entries.push({ origin, username, password: enc(password), saved: Date.now(), used: 0 }); added++; }
+      }
+      save(d);
+      return { added, updated, same };
+    },
     // 관리 화면용 목록 (비밀번호 값은 포함하지 않음)
     list() { const d = load(); return { entries: d.entries.map(({ origin, username, saved }) => ({ origin, username, saved })), never: d.never }; },
     remove(origin, username) { const d = load(); d.entries = d.entries.filter((e) => !(e.origin === origin && e.username === username)); save(d); },

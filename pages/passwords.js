@@ -6,6 +6,11 @@ async function render() {
   if (!available) { const c = el("div", "card"); c.append(el("div", "row", "이 PC에서는 비밀번호 암호화를 쓸 수 없어 비밀번호를 저장하지 않습니다.")); list.append(c); }
   const info = el("div", "card"); info.append(el("h2", "", "저장된 비밀번호"),
     el("div", "row sub", "로그인할 때 저장한 비밀번호입니다. 이 PC에만 암호화해서 저장되며, Claude에게는 전달되지 않습니다. 로그인 칸을 누르면 자동으로 채워집니다."));
+  const imp = el("div", "row");
+  const impText = el("div", "main"); impText.append(el("span", "sub", "크롬 비밀번호 가져오기: 크롬 주소창에 chrome://password-manager/settings 입력 → '비밀번호 내보내기' → 파일 저장 → 아래 버튼으로 그 파일을 고르세요."));
+  const impBtn = el("button", "btn", "크롬에서 가져오기"); impBtn.style.flex = "none";
+  impBtn.onclick = async () => { if (await api.call("pwImportCsv")) render(); };
+  imp.append(impText, impBtn); info.append(imp);
   const shown = entries.filter((e) => !q || (e.origin + " " + e.username).toLowerCase().includes(q));
   if (!shown.length) info.append(el("div", "empty", "저장된 비밀번호가 없습니다."));
   for (const e of shown) {
