@@ -68,6 +68,10 @@
         <button data-p="gemini" class="pv" title="Gemini (Google)"><i style="--c:#4285f4">✦</i>Gemini</button>
       </span>
       <span>
+        <select id="mode" title="연결 방식">
+          <option value="web">로그인해서 쓰기</option>
+          <option value="api">API 키로 쓰기</option>
+        </select>
         <select id="model" title="모델 선택">
           <option value="claude-haiku-5-5">Haiku 5.5 · 가장 저렴</option>
         </select>
@@ -81,6 +85,12 @@
       <button id="save-key">저장</button>
       <button id="get-key" title="API 키 발급 페이지 열기">키 받기</button>
     </div>
+    <div id="web-bar" hidden>
+      <button id="web-insert" title="보고 있는 페이지 내용을 AI 입력칸에 넣습니다 (보내기는 직접)">📎 현재 페이지 넣기</button>
+      <button id="web-reload" title="처음 화면으로">↻</button>
+      <button id="web-chrome" title="크롬에서 열기">크롬에서 열기</button>
+    </div>
+    <div id="web-slot" hidden></div>
     <div id="chat"></div>
     <div id="composer">
       <div id="quick">

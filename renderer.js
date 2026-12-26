@@ -749,9 +749,44 @@ async function selectProvider(id, { quiet } = {}) {
   const saved = ls.get("model:" + id) || (id === "anthropic" ? ls.get("model") : null);
   if (saved && models.some((m) => m.id === saved)) sel.value = saved;
   const has = await window.api.hasKey(id);
-  $("key-box").hidden = has;
-  if (!quiet) setStatus(has ? `${aiName()}와 대화합니다.` : `${aiName()}를 쓰려면 API 키를 입력하세요. (키 받기 → 발급 페이지)`);
+  $("mode").value = ls.get("mode:" + id) || "web"; // 기본: API 키 없이 로그인해서 쓰기
+  applyMode(has, quiet);
 }
+// 연결 방식: web = AI 웹사이트에 내 계정으로 로그인해서 (API 키 없음), api = API 키로
+function applyMode(has, quiet) {
+  const web = $("mode").value === "web";
+  document.body.classList.toggle("panel-web", web);
+  $("web-bar").hidden = !web; $("web-slot").hidden = !web;
+  $("chat").hidden = web; $("composer").hidden = web; $("model").hidden = web; $("settings").hidden = web; $("clear").hidden = web;
+  $("key-box").hidden = web || has;
+  window.api.sideOpen(web ? provider : null);
+  reportSide();
+  if (!quiet && !web) setStatus(has ? `${aiName()}와 대화합니다.` : `${aiName()}를 쓰려면 API 키를 입력하세요. (키 받기 → 발급 페이지)`);
+}
+$("mode").onchange = async () => { ls.set("mode:" + provider, $("mode").value); applyMode(await window.api.hasKey(provider)); };
+let sideRaf = 0;
+function reportSide() {
+  cancelAnimationFrame(sideRaf);
+  sideRaf = requestAnimationFrame(() => {
+    const el = $("web-slot"), r = el.getBoundingClientRect();
+    const visible = !el.hidden && !document.body.classList.contains("panel-hidden");
+    window.api.sideBounds(visible ? { x: r.left, y: r.top, width: r.width, height: r.height } : { x: 0, y: 0, width: 0, height: 0 });
+  });
+}
+new ResizeObserver(reportSide).observe($("web-slot"));
+new ResizeObserver(reportSide).observe(document.body);
+new MutationObserver(reportSide).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+window.addEventListener("resize", reportSide);
+$("web-reload").onclick = () => window.api.sideReload();
+$("web-chrome").onclick = () => window.api.sideChrome(provider);
+$("web-insert").onclick = async () => {
+  try {
+    const p = await getPage();
+    const text = `다음은 내가 보고 있는 웹페이지${p.usingSelection ? "에서 선택한 부분" : ""}이야.\n제목: ${p.title}\n주소: ${p.url}\n\n${p.body}\n\n`;
+    await window.api.sideInsert(text);
+    showNotice(`📎 ${p.usingSelection ? "선택한 부분" : "페이지 내용"}을 ${aiName()} 입력칸에 넣었습니다. 질문을 덧붙여 보내세요. (안 들어갔으면 입력칸을 누르고 Ctrl+V)`);
+  } catch (e) { showNotice("페이지 내용을 읽지 못했습니다: " + e.message); }
+};
 $("model").onchange = () => ls.set("model:" + provider, $("model").value);
 document.querySelectorAll("#provider-tabs .pv").forEach((b) => (b.onclick = () => selectProvider(b.dataset.p)));
 $("settings").onclick = () => { $("key-box").hidden = !$("key-box").hidden; };

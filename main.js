@@ -503,6 +503,7 @@ ipcMain.handle("claude:resume", (_e, tabId) => { const ok = driver.resumeTab(tab
 
 // 페이지를 화면의 페이지 자리에 맞춘다 (화면 배율 반영)
 function layout(info) {
+  layoutSide(info);
   const t = tabMap.get(info.activeTab);
   if (!t) return;
   if (info.htmlFull === info.activeTab) { const [w, h] = info.win.getContentSize(); t.view.setBounds({ x: 0, y: 0, width: w, height: h }); return; } // 동영상 전체 화면
@@ -510,6 +511,62 @@ function layout(info) {
   const b = info.bounds;
   t.view.setBounds({ x: Math.round(b.x * z), y: Math.round(b.y * z), width: Math.max(0, Math.round(b.width * z)), height: Math.max(0, Math.round(b.height * z)) });
 }
+
+// ---------- 대화창에서 AI 웹사이트 바로 쓰기 (API 키 없이, 각자 계정으로 로그인) ----------
+// 대화창 자리에 claude.ai / chatgpt.com / gemini.google.com 을 띄운다. 일반 탭이 아니라서 Claude(MCP)·확장 프로그램이 읽지 못한다.
+const SIDE_SITES = { anthropic: "https://claude.ai/new", openai: "https://chatgpt.com/", gemini: "https://gemini.google.com/app" };
+function sideOf(info, create) {
+  if (!info.side && create) {
+    const view = new WebContentsView({ webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
+    view.setBackgroundColor("#ffffff");
+    view.setVisible(false);
+    info.win.contentView.addChildView(view);
+    const wc = view.webContents;
+    // 대화 안의 링크는 이 브라우저의 새 탭으로 (로그인 창 같은 팝업은 작은 창으로 허용)
+    wc.setWindowOpenHandler((d) => {
+      if (d.disposition === "new-window" && d.features) return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: { contextIsolation: true, sandbox: true } } };
+      if (/^https?:/i.test(d.url)) createTab(info, d.url, { activate: true });
+      return { action: "deny" };
+    });
+    wc.on("context-menu", (_e, p) => {
+      const items = [];
+      if (p.isEditable) items.push({ role: "undo", label: "실행 취소" }, { type: "separator" }, { role: "cut", label: "잘라내기" }, { role: "copy", label: "복사" }, { role: "paste", label: "붙여넣기" }, { role: "selectAll", label: "모두 선택" });
+      else if (p.selectionText) items.push({ role: "copy", label: "복사" });
+      if (/^https?:/i.test(p.linkURL || "")) items.push({ label: "새 탭에서 링크 열기", click: () => createTab(info, p.linkURL) });
+      items.push({ type: "separator" }, { label: "새로고침", click: () => wc.reload() });
+      Menu.buildFromTemplate(items).popup({ window: info.win });
+    });
+    info.side = { view, provider: null, bounds: null };
+  }
+  return info.side;
+}
+function layoutSide(info) {
+  const sd = info.side; if (!sd) return;
+  const b = sd.bounds, z = info.win.webContents.getZoomFactor();
+  const show = !!(sd.provider && b && b.width > 10 && b.height > 10) && info.htmlFull == null;
+  if (show) sd.view.setBounds({ x: Math.round(b.x * z), y: Math.round(b.y * z), width: Math.round(b.width * z), height: Math.round(b.height * z) });
+  sd.view.setVisible(show);
+}
+ipcMain.on("side:open", (e, provider) => {
+  const info = winOf(e.sender); if (!info) return;
+  const url = SIDE_SITES[provider];
+  if (!url) { if (info.side) { info.side.provider = null; layoutSide(info); } return; }
+  const sd = sideOf(info, true);
+  if (sd.provider !== provider) { sd.provider = provider; sd.view.webContents.loadURL(url).catch(() => {}); logger.log("INFO", "대화창에서 웹으로 열기:", url); }
+  layoutSide(info);
+});
+ipcMain.on("side:bounds", (e, b) => { const info = winOf(e.sender); if (info && info.side) { info.side.bounds = b; layoutSide(info); } });
+ipcMain.on("side:reload", (e) => { const info = winOf(e.sender); if (info && info.side && info.side.provider) info.side.view.webContents.loadURL(SIDE_SITES[info.side.provider]).catch(() => {}); });
+ipcMain.on("side:chrome", (e, provider) => { if (SIDE_SITES[provider]) shell.openExternal(SIDE_SITES[provider]); });
+// 현재 페이지 내용을 AI 입력칸에 넣기: 클립보드에도 복사해 두고, AI 화면의 입력칸(커서 위치)에 바로 넣는다. 보내기는 사용자가 직접.
+ipcMain.handle("side:insert", (e, text) => {
+  const info = winOf(e.sender); if (!info || !info.side || !info.side.provider) return false;
+  clipboard.writeText(String(text));
+  const wc = info.side.view.webContents;
+  wc.focus();
+  wc.insertText(String(text)).catch(() => {});
+  return true;
+});
 
 // ---------- 팝업 ----------
 const allowedPopupUrl = (u) => !u || /^(https?:|about:blank)/i.test(u); // 결제·인증 창은 빈 페이지로 먼저 열기도 함
