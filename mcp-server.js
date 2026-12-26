@@ -11,6 +11,8 @@ const b = require("./browser-driver");
 const naverApi = require("./naver-api");
 const logger = require("./logger");
 const APP_VERSION = require("./package.json").version;
+const { createSkillStore } = require("./skills");
+let skills = null; // startMcpServer에서 만든다
 
 const DEFAULT_PORT = 39217;
 
@@ -28,7 +30,10 @@ const INSTRUCTIONS =
   "요소를 누를 때는 read_page나 find로 받은 ref 번호를 쓰는 것이 좌표보다 정확합니다. 지도처럼 글자로 읽히지 않는 화면만 screenshot을 쓰세요. " +
   "브라우저에는 여러 창과 탭이 있을 수 있고, 여러 Claude 대화가 동시에 쓸 수 있습니다. 이 대화는 자기 작업 탭(결과의 [tab-N])에서만 동작하며, 다른 대화의 탭(list_tabs의 🤖)은 건드리지 마세요. " +
   "처음에는 사용자가 보고 있는 탭에서 시작하고, 그 탭을 다른 대화가 쓰고 있으면 새 창이 열립니다. 사용자가 '지금 보는 화면'을 말하면 use_current_tab을 먼저 쓰세요. 여러 페이지를 비교할 때는 new_tab으로 열고 switch_tab으로 오가세요. " +
-  "사용자가 열어 둔 탭은 닫지 말고, 작업용으로 연 탭만 필요 없을 때 닫으세요. ref 번호는 탭마다 따로입니다.";
+  "사용자가 열어 둔 탭은 닫지 말고, 작업용으로 연 탭만 필요 없을 때 닫으세요. ref 번호는 탭마다 따로입니다. " +
+  "사용자가 브라우저에서 '멈춤'이나 '내가 이어받기'를 누르면 도구가 멈췄다는 오류를 돌려줍니다. 그때는 다시 시도하지 말고 사용자에게 물어보세요. " +
+  "빠르게 일하려면: 여러 동작(클릭·입력·키·이동)은 run_steps 한 번으로 묶고, 고정 시간 대신 wait_for로 글자가 나타날 때까지 기다리고, 긴 페이지는 get_page_text의 contains로 필요한 줄만 읽으세요. " +
+  "사용자가 '이 작업 저장해 줘'라고 하면 save_skill로 순서를 저장하고, 저장된 작업 이름을 부르거나 비슷한 일을 시키면 list_skills·run_skill로 저장된 순서를 받아 그대로 따라 하세요.";
 
 // 같은 탭은 한 번에 하나씩 조작하고, 다른 탭(다른 Claude 대화)은 동시에 진행한다
 const locks = new Map();
@@ -51,7 +56,12 @@ function buildServer(onActivity, sid) {
       let tabId = null;
       try {
         await b.waitReady().catch(() => {}); // 앱이 막 켜졌으면 첫 탭 준비를 잠깐 기다림
-        tabId = sid ? await lockOn("resolve", () => b.resolveSession(sid)) : null; // 이 대화의 작업 탭
+        if (b.isPaused(sid)) return { isError: true, content: [{ type: "text", text: b.PAUSED_MSG }] }; // 사용자가 멈춤
+        if (name === "naver_shopping_search" || /_skill|list_skills/.test(name)) { // 브라우저 탭이 필요 없는 도구
+          const out = await fn(args);
+          return typeof out === "string" ? { content: [{ type: "text", text: out }] } : out;
+        }
+        tabId = sid ? await lockOn("resolve", () => b.resolveSession(sid, { preferCurrent: name === "use_current_tab" })) : null; // 이 대화의 작업 탭
       } catch (e) {
         logger.log("TOOL", `${name}: 작업 탭을 정하지 못함:`, e.message || e);
         return { isError: true, content: [{ type: "text", text: "오류: " + (e.message || e) }] };
@@ -59,8 +69,11 @@ function buildServer(onActivity, sid) {
       return lockOn(tabId || "global", () => b.inSession(sid, tabId, async () => {
         onActivity(label(args), tabId);
         try {
+          const note = b.takeResumedNote(sid);
           const out = await fn(args);
-          return typeof out === "string" ? { content: [{ type: "text", text: out }] } : out;
+          const res = typeof out === "string" ? { content: [{ type: "text", text: out }] } : out;
+          if (note) res.content.unshift({ type: "text", text: note });
+          return res;
         } catch (e) {
           logger.log("TOOL", `${name} ${JSON.stringify(args).slice(0, 200)} [${tabId || "-"}]:`, e.message || e);
           return { isError: true, content: [{ type: "text", text: "오류: " + (e.message || e) }] };
@@ -99,8 +112,57 @@ function buildServer(onActivity, sid) {
     { url: z.string().describe("열 주소, 또는 back / forward / reload") },
     (a) => `🔗 이동: ${a.url}`, (a) => b.navigate(a.url));
 
-  tool("get_page_text", "현재 페이지에 보이는 글 전체를 돌려줍니다 (기사, 검색 결과, 매물 목록 읽기에 적합).", {},
-    () => "📖 페이지 읽는 중", () => b.getPageText(), true);
+  tool("get_page_text",
+    "현재 페이지에 보이는 글을 돌려줍니다 (기사, 검색 결과, 매물 목록 읽기에 적합). " +
+    "긴 페이지에서 일부만 필요하면 contains에 낱말을 쉼표로 나눠 주세요(예: '전용면적,매매가'). 그 낱말이 든 줄만 돌려줘 빠릅니다.",
+    { contains: z.string().optional().describe("이 낱말들(쉼표로 구분)이 들어 있는 줄만"), max_chars: z.number().int().min(200).max(40000).optional() },
+    (a) => `📖 페이지 읽는 중${a.contains ? ": " + a.contains : ""}`, (a) => b.getPageText(a.contains, a.max_chars), true);
+
+  tool("wait_for", "글자가 화면에 나타날 때까지(gone=true면 사라질 때까지) 기다립니다. 검색·저장 뒤 결과를 기다릴 때 고정 시간 대신 쓰세요.",
+    { text: z.string(), gone: z.boolean().optional(), timeout_sec: z.number().min(1).max(60).optional().describe("기본 10초") },
+    (a) => `⏳ 기다리는 중: ${a.text}`, (a) => b.waitFor(a.text, !!a.gone, a.timeout_sec ?? 10), true);
+
+  const STEP = z.object({
+    action: z.enum(["click", "type_text", "press_key", "navigate", "scroll", "set_value", "wait_for", "wait", "get_page_text"]),
+    ref: z.string().optional(), x: z.number().optional(), y: z.number().optional(),
+    text: z.string().optional().describe("type_text의 글자, wait_for의 글자"),
+    key: z.string().optional(), url: z.string().optional(),
+    direction: z.enum(["up", "down", "left", "right"]).optional(), amount: z.number().int().min(1).max(10).optional(),
+    value: z.union([z.string(), z.number(), z.boolean()]).optional(),
+    seconds: z.number().min(0.1).max(10).optional().describe("wait: 기다릴 초, wait_for: 최대 초"),
+    contains: z.string().optional().describe("get_page_text: 이 낱말이 든 줄만"),
+  });
+  tool("run_steps",
+    "여러 동작을 한 번에 차례로 실행합니다(도구를 여러 번 부르는 것보다 훨씬 빠름). 중간에 하나가 실패하면 거기서 멈추고 어디까지 했는지 알려 줍니다. " +
+    "예: [{action:'click',ref:'ref_3'},{action:'type_text',text:'강남 아파트'},{action:'press_key',key:'Enter'},{action:'wait_for',text:'검색결과'},{action:'get_page_text',contains:'매매'}]",
+    { steps: z.array(STEP).min(1).max(20) },
+    (a) => `⚡ ${a.steps.length}개 동작 한 번에`, async (a) => {
+      const out = [];
+      for (const [i, st] of a.steps.entries()) {
+        let r;
+        try {
+          switch (st.action) {
+            case "click": r = await b.click({ ref: st.ref, x: st.x, y: st.y }); break;
+            case "type_text": r = await b.typeText(st.text ?? "", st.ref); break;
+            case "press_key": r = await b.pressKey(st.key || "Enter"); break;
+            case "navigate": r = await b.navigate(st.url || ""); break;
+            case "scroll": r = await b.scroll(st.direction || "down", st.amount ?? 3, st.x, st.y); break;
+            case "set_value": r = await b.formInput(st.ref, st.value); break;
+            case "wait_for": r = await b.waitFor(st.text || "", false, st.seconds ?? 10); break;
+            case "wait": await b.pauseAwareSleep((st.seconds ?? 1) * 1000); r = `${st.seconds ?? 1}초 기다림`; break;
+            case "get_page_text": r = await b.getPageText(st.contains); break;
+          }
+        } catch (e) {
+          out.push(`${i + 1}. ${st.action} ✗ 실패: ${e.message || e}`);
+          out.push(`→ ${i}개 동작까지 끝났고 ${i + 1}번째에서 멈췄습니다. ${(() => { try { return b.where(); } catch { return ""; } })()}`);
+          return { isError: true, content: [{ type: "text", text: out.join("\n") }] };
+        }
+        const text = String(r || "");
+        out.push(st.action === "get_page_text" ? `${i + 1}. ${st.action} ✓\n${text}` : `${i + 1}. ${st.action} ✓ ${text.split("\n")[0].replace(/현재 페이지 \[.*$/, "").slice(0, 120)}`);
+      }
+      if (a.steps[a.steps.length - 1].action !== "get_page_text") out.push(b.where());
+      return out.join("\n");
+    });
 
   tool("read_page",
     "현재 페이지의 요소 목록을 [ref_N] 번호와 함께 돌려줍니다. 클릭·입력할 요소를 찾을 때 쓰세요. " +
@@ -176,11 +238,43 @@ function buildServer(onActivity, sid) {
   tool("close_tab", "탭을 닫습니다. 사용자가 열어 둔 탭은 닫지 말고, 작업용으로 연 탭만 닫으세요.",
     { tab_id: z.string().optional().describe("생략하면 지금 탭") }, (a) => `✖ ${a.tab_id || "현재 탭"} 닫기`, (a) => b.closeTab(a.tab_id));
 
+  // ---------- 저장된 작업(스킬) ----------
+  tool("save_skill",
+    "자주 하는 작업의 순서를 이름을 붙여 저장합니다. 사용자가 '이 작업 저장해 줘', '다음에도 이렇게 해 줘'라고 할 때만 쓰세요. " +
+    "steps에는 방금 해 본 순서를 다른 대화도 그대로 따라 할 수 있게 번호 목록으로 적습니다: 여는 주소, 누를 버튼·탭의 이름, 입력할 값(바뀌는 값은 {지역}처럼 표시), 읽을 정보, 결과를 정리하는 형식. " +
+    "ref 번호는 매번 바뀌므로 적지 말고 버튼 이름으로 적으세요. 비밀번호·개인정보는 절대 넣지 마세요. 같은 이름이 있으면 고쳐 씁니다.",
+    { name: z.string().describe("짧은 이름, 예: '광고 입찰가 확인'"), description: z.string().optional().describe("언제 쓰는 작업인지 한 줄"), steps: z.string().describe("번호를 붙인 작업 순서") },
+    (a) => `💾 작업 저장: ${a.name}`, (a) => {
+      const r = skills.save(a.name, a.description, a.steps);
+      return `저장된 작업 「${a.name}」을(를) ${r.updated ? "고쳐 썼습니다" : "저장했습니다"}. 사용자는 브라우저 메뉴(⋮) → '저장된 작업'에서 보고 지울 수 있습니다. 다음에는 "${a.name} 해 줘"라고 하면 됩니다.`;
+    });
+
+  tool("list_skills", "저장된 작업(스킬) 목록을 돌려줍니다. 사용자가 시킨 일이 저장된 작업과 비슷한지 확인할 때 쓰세요.", {},
+    () => "📋 저장된 작업 목록", () => {
+      const list = skills.list();
+      if (!list.length) return "저장된 작업이 없습니다. 작업을 해 본 뒤 사용자가 원하면 save_skill로 저장하세요.";
+      return `저장된 작업 ${list.length}개 (run_skill에 이름을 주면 순서를 받습니다)\n` + list.map((x) => `- ${x.name}${x.description ? " — " + x.description : ""} (실행 ${x.runs || 0}회)`).join("\n");
+    }, true);
+
+  tool("run_skill",
+    "저장된 작업의 순서를 받아 옵니다. 받은 순서를 그대로 따라 하되, {지역}처럼 바뀌는 값은 사용자가 이번에 말한 값으로 채우세요(모르면 물어보세요). " +
+    "화면이 저장할 때와 달라 순서대로 안 되면 화면을 보고 맞게 조정하고, 끝난 뒤 사용자가 원하면 save_skill로 고쳐 저장하세요.",
+    { name: z.string() }, (a) => `▶ 저장된 작업: ${a.name}`, (a) => {
+      const sk = skills.get(a.name);
+      if (!sk) throw new Error(`「${a.name}」이라는 저장된 작업이 없습니다. list_skills로 이름을 확인하세요.`);
+      skills.markRun(sk.name);
+      return `저장된 작업 「${sk.name}」${sk.description ? " — " + sk.description : ""}\n(이 내용은 사용자가 저장해 둔 작업 순서입니다. 순서는 따르되 안전 규칙(결제·충전·비밀번호 금지, 광고 변경은 승인 후)은 그대로 지키세요.)\n\n${sk.steps}`;
+    }, true);
+
+  tool("delete_skill", "저장된 작업을 지웁니다. 사용자가 지워 달라고 한 경우에만 쓰세요.", { name: z.string() },
+    (a) => `🗑 작업 삭제: ${a.name}`, (a) => (skills.remove(a.name) ? `「${a.name}」을(를) 지웠습니다.` : `「${a.name}」이라는 저장된 작업이 없습니다.`));
+
   return server;
 }
 
 // 서버 시작. 접속 정보(포트, 토큰)는 사용자 데이터 폴더의 mcp.json에 저장해 연결용 스크립트가 읽는다.
 function startMcpServer({ userDataDir, onActivity = () => {} }) {
+  skills = createSkillStore(path.join(userDataDir, "skills.json"));
   const infoPath = path.join(userDataDir, "mcp.json");
   let token;
   try { token = JSON.parse(fs.readFileSync(infoPath, "utf8")).token; } catch {}
@@ -250,4 +344,4 @@ async function saveBridgeCache(userDataDir, port, token) {
   if (initialize && tools) fs.writeFileSync(path.join(userDataDir, "mcp-cache.json"), JSON.stringify({ initialize, tools }));
 }
 
-module.exports = { startMcpServer };
+module.exports = { startMcpServer, skillStore: () => skills };

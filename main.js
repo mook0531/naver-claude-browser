@@ -9,6 +9,7 @@ const naverApi = require("./naver-api");
 const logger = require("./logger");
 const { reportExtras, writeReport } = require("./report-common");
 const { pathToFileURL } = require("url");
+const { createSkillStore } = require("./skills");
 const { createPasswordStore } = require("./passwords");
 
 // ---------- 오류 기록 ----------
@@ -78,7 +79,7 @@ const HOME = "https://www.naver.com/";
 // ---------- 내부 화면 (크롬의 chrome://newtab, chrome://history 같은 것) ----------
 // 주소창에는 browser://이름 으로 보이고, 실제로는 앱 폴더 pages/이름.html 을 연다
 const PAGES_BASE = pathToFileURL(path.join(__dirname, "pages") + path.sep).href;
-const INTERNAL = ["newtab", "history", "downloads", "passwords"];
+const INTERNAL = ["newtab", "history", "downloads", "passwords", "skills"];
 const NEWTAB = "browser://newtab";
 function realUrl(u) {
   const m = /^browser:\/\/([a-z]+)\/?(.*)$/i.exec(u || "");
@@ -257,11 +258,30 @@ function tabState(info) {
       if (!t || t.wc.isDestroyed()) return { id, title: "", url: "" };
       return { id, title: t.wc.getTitle(), url: displayUrl(t.wc.getURL()), loading: t.wc.isLoading(), favicon: t.favicon || "",
         zoom: Math.round(t.wc.getZoomFactor() * 100), audible: t.wc.isCurrentlyAudible(), muted: t.wc.isAudioMuted(),
+        claude: driver.ownerOf(id), working: claudeWorking.get(id) || "",
         canGoBack: t.wc.navigationHistory.canGoBack(), canGoForward: t.wc.navigationHistory.canGoForward() };
     }),
   };
 }
 const pushState = (info) => sendTo(info, "tabs:state", tabState(info));
+const claudeWorking = new Map(); // tabId -> Claude가 지금 하고 있는 동작 이름
+let pushAllTimer = null;
+const pushAllSoon = () => { clearTimeout(pushAllTimer); pushAllTimer = setTimeout(() => allWins().forEach(pushState), 50); };
+driver.setOnSessionChange(pushAllSoon);
+// Claude 작업은 사용자의 탭을 건드리지 않고 새 탭에서 시작 (⋮ 메뉴에서 끌 수 있음, 기본 켬)
+driver.setStartPolicy(() => loadPrefs().claudeNewTab !== false);
+
+// Claude 작업 멈춤 / 내가 이어받기 / 다시 맡기기
+ipcMain.handle("claude:pause", (e, tabId, takeover) => {
+  const ok = driver.pauseTab(tabId);
+  claudeWorking.delete(tabId);
+  if (ok) logger.log("INFO", `사용자가 Claude 작업을 ${takeover ? "이어받음" : "멈춤"}:`, tabId);
+  const t = tabMap.get(tabId);
+  if (takeover && t && !t.wc.isDestroyed()) t.wc.focus(); // 바로 직접 조작할 수 있게
+  pushAllSoon();
+  return ok;
+});
+ipcMain.handle("claude:resume", (_e, tabId) => { const ok = driver.resumeTab(tabId); if (ok) logger.log("INFO", "Claude에게 다시 맡김:", tabId); pushAllSoon(); return ok; });
 
 // 페이지를 화면의 페이지 자리에 맞춘다 (화면 배율 반영)
 function layout(info) {
@@ -396,6 +416,7 @@ function closeTab(info, id) {
   if (!t.wc.isDestroyed() && t.wc.getURL()) { closedTabs.push({ url: displayUrl(t.wc.getURL()), winId: info.win.id, index: i }); if (closedTabs.length > 25) closedTabs.shift(); }
   info.order.splice(i, 1);
   tabMap.delete(id);
+  claudeWorking.delete(id);
   try { info.win.contentView.removeChildView(t.view); } catch {}
   if (!t.wc.isDestroyed()) t.wc.close();
   if (!info.order.length) { info.win.close(); return; } // 마지막 탭을 닫으면 그 창을 닫는다
@@ -479,6 +500,9 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
     { label: "새 창", accelerator: "CmdOrCtrl+N", click: () => createWindow() },
     { type: "separator" },
     { label: "비밀번호 관리자", click: cmd("passwords") },
+    { label: "저장된 작업 (Claude)", click: cmd("skills") },
+    { label: "Claude는 새 탭에서 작업 시작", type: "checkbox", checked: loadPrefs().claudeNewTab !== false,
+      click: (m) => savePrefs({ ...loadPrefs(), claudeNewTab: m.checked }) },
     { label: "방문 기록", accelerator: "CmdOrCtrl+H", click: cmd("history") },
     { label: "다운로드", accelerator: "CmdOrCtrl+J", click: cmd("downloads") },
     { label: "닫은 탭 다시 열기", accelerator: "CmdOrCtrl+Shift+T", enabled: closedTabs.length > 0, click: () => reopenClosedTab(info) },
@@ -1039,7 +1063,7 @@ async function savePageAs(info, wc) {
 
 function pageCommand(info, key) {
   const wc = activeWc(info);
-  if (key === "history" || key === "downloads" || key === "passwords") return openInternal(info, key);
+  if (key === "history" || key === "downloads" || key === "passwords" || key === "skills") return openInternal(info, key);
   if (key === "fullscreen") return info.win.setFullScreen(!info.win.isFullScreen());
   if (key === "find") return sendTo(info, "ui:find");
   if (!wc) return;
@@ -1296,6 +1320,13 @@ internal("pwRemove", async (e, origin, username) => {
   pwStore.remove(origin, username); return true;
 });
 internal("pwNeverRemove", (_e, origin) => { pwStore.removeNever(origin); return true; });
+// 저장된 작업(스킬) 화면
+const skillStore = createSkillStore(path.join(app.getPath("userData"), "skills.json"));
+internal("skillsList", () => skillStore.list());
+internal("skillsRemove", async (e, name) => {
+  if (!(await confirmBox(e, `저장된 작업 「${name}」을(를) 지울까요?`, "지우면 Claude가 이 작업 순서를 더 이상 불러올 수 없습니다.", "지우기"))) return false;
+  return skillStore.remove(name);
+});
 
 // ---------- IPC ----------
 ipcMain.handle("settings:hasKey", () => Boolean(loadApiKey()));
@@ -1380,6 +1411,7 @@ if (!app.requestSingleInstanceLock()) {
       // "Claude가 조작 중" 표시는 그 대화가 작업하는 창에만
       onActivity: (label, tabId) => {
         if (tabId) claudeTouched.set(tabId, Date.now()); // Claude가 조작 중인 탭에는 비밀번호를 자동으로 채우지 않는다
+        if (tabId) { if (label) claudeWorking.set(tabId, label); else claudeWorking.delete(tabId); pushAllSoon(); }
         const t = tabId && tabMap.get(tabId), info = t && wins.get(t.winId);
         if (info) sendTo(info, "mcp:activity", label);
         else for (const w of allWins()) sendTo(w, "mcp:activity", label);

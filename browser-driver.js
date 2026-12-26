@@ -19,7 +19,33 @@ const setBookmarks = (api) => { bmApi = api; };
 // Claude 대화마다 자기 탭을 하나 갖는다. 도구 호출은 그 대화의 탭에서만 동작하므로 여러 대화가 동시에 써도 서로 섞이지 않는다.
 // 호출마다 AsyncLocalStorage에 { sid, id, wc }를 두고, 아래 함수들은 그 탭을 쓴다.
 const als = new AsyncLocalStorage();
-const sessions = new Map(); // sid -> { tabId, lastUsed }
+const sessions = new Map(); // sid -> { tabId, lastUsed, no, color }
+// 대화마다 이름(Claude 1, 2…)과 색을 붙여 탭에 표시한다 (사용자 탭과 Claude 작업 공간 구분)
+const COLORS = ["#1a73e8", "#e8710a", "#188038", "#a142f4", "#d01884", "#007b83"];
+let sessionNo = 0;
+const newSession = (tabId) => { const no = ++sessionNo; return { tabId, lastUsed: Date.now(), no, color: COLORS[(no - 1) % COLORS.length] }; };
+// 사용자가 멈춘 대화: 다시 맡길 때까지 모든 도구가 멈춘다. resumed: 다시 맡긴 뒤 첫 결과에 안내를 붙인다
+const paused = new Set(), resumed = new Set();
+let onChange = () => {}; // main.js: 탭 막대 다시 그리기
+const setOnSessionChange = (fn) => { onChange = fn; };
+const isPaused = (sid) => !!sid && paused.has(sid);
+const sidOfTab = (tabId) => { let best = null; for (const [s, v] of sessions) if (v.tabId === tabId && Date.now() - v.lastUsed < IDLE_MS && (!best || v.lastUsed > sessions.get(best).lastUsed)) best = s; return best; };
+// 탭마다 그 탭을 쓰는 대화의 표시 정보 (없으면 null)
+function ownerOf(tabId) {
+  const sid = sidOfTab(tabId) || [...paused].find((s) => sessions.get(s) && sessions.get(s).tabId === tabId);
+  if (!sid) return null;
+  const v = sessions.get(sid);
+  return { name: `Claude ${v.no}`, color: v.color, lastUsed: v.lastUsed, paused: paused.has(sid) };
+}
+function pauseTab(tabId) { const sid = sidOfTab(tabId); if (!sid) return false; paused.add(sid); resumed.delete(sid); onChange(); return true; }
+function resumeTab(tabId) {
+  let done = false;
+  for (const sid of [...paused]) { const v = sessions.get(sid); if (v && v.tabId === tabId) { paused.delete(sid); resumed.add(sid); v.lastUsed = Date.now(); done = true; } }
+  onChange(); return done;
+}
+const takeResumedNote = (sid) => (sid && resumed.delete(sid) ? "(알림: 사용자가 작업을 멈추고 직접 조작한 뒤 다시 맡겼습니다. 화면이 바뀌었을 수 있으니 필요하면 get_page_text나 read_page로 다시 확인하고 이어서 하세요.)\n\n" : "");
+const PAUSED_MSG = "사용자가 이 대화의 브라우저 작업을 멈췄습니다(직접 조작 중). 더 이상 브라우저 도구를 쓰지 말고, 사용자에게 다음에 무엇을 할지 물어보세요. 사용자가 브라우저의 '다시 맡기기'를 누르면 이어서 할 수 있습니다.";
+let startInNewTab = () => false; // main.js: '새 탭에서 작업 시작' 설정
 const IDLE_MS = 30 * 60 * 1000; // 30분 쓰지 않은 대화의 탭은 다른 대화가 써도 됨
 const ctx = () => als.getStore();
 const curId = () => (ctx() ? ctx().id : activeId);
@@ -32,20 +58,27 @@ function bindSession(id) {
   const c = ctx();
   if (!c || !c.sid) return;
   const t = needTabs().get(id);
-  sessions.set(c.sid, { tabId: id, lastUsed: Date.now() });
+  const prev = sessions.get(c.sid);
+  sessions.set(c.sid, prev ? { ...prev, tabId: id, lastUsed: Date.now() } : newSession(id));
   c.id = id;
+  onChange();
   if (t) c.wc = t.wc;
 }
 // 대화의 탭 정하기: 이미 있으면 그대로, 처음이면 사용자가 보고 있는 탭, 그 탭을 다른 대화가 쓰고 있으면 새 창
-async function resolveSession(sid) {
+// preferCurrent: use_current_tab처럼 사용자가 보는 탭을 쓸 때는 새 탭을 만들지 않는다
+async function resolveSession(sid, { preferCurrent = false } = {}) {
   if (!sid || !tabsApi) return null;
   const s = sessions.get(sid);
   if (s && tabsApi.get(s.tabId)) { s.lastUsed = Date.now(); return s.tabId; }
   let id = tabsApi.current();
+  const blank = id && tabsApi.get(id) && /^(about:blank|file:.*newtab\.html)?$/i.test(tabsApi.get(id).wc.getURL());
   if (!id || !tabsApi.get(id) || otherSessionOn(id, sid)) id = await tabsApi.openWindow();
-  sessions.set(sid, { tabId: id, lastUsed: Date.now() });
+  else if (startInNewTab() && !preferCurrent && !blank && !ownedByAnyone(id)) id = await tabsApi.open(undefined, id); // 사용자의 탭은 그대로 두고 새 탭에서
+  sessions.set(sid, s ? { ...s, tabId: id, lastUsed: Date.now() } : newSession(id));
+  onChange();
   return id;
 }
+const ownedByAnyone = (tabId) => { for (const v of sessions.values()) if (v.tabId === tabId && Date.now() - v.lastUsed < IDLE_MS) return true; return false; };
 function inSession(sid, tabId, fn) {
   const t = tabId && tabsApi && tabsApi.get(tabId);
   if (!sid || !t) return fn();
@@ -54,6 +87,7 @@ function inSession(sid, tabId, fn) {
 
 const ready = () => {
   const c = ctx();
+  if (c && isPaused(c.sid)) throw new Error(PAUSED_MSG); // 사용자가 멈춤을 누르면 진행 중인 작업도 다음 동작에서 멈춘다
   const w = c ? c.wc : wc;
   if (!w || w.isDestroyed()) throw new Error(c ? "이 대화의 작업 탭이 닫혔습니다. 다시 요청하면 새 탭에서 이어서 합니다." : "브라우저 창이 열려 있지 않습니다. 네이버 + Claude 브라우저 앱을 실행하세요.");
   return w;
@@ -67,15 +101,15 @@ async function waitReady() {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // 페이지 로딩이 끝날 때까지 기다림 (최대 timeoutMs)
+// 고정 시간 대신 짧게 자주 확인해서, 로딩이 끝나면 바로 다음 동작으로 넘어간다 (멈춤도 바로 반영)
 async function settle(timeoutMs = 15000) {
-  const c = ready();
-  await sleep(400);
+  let c = ready();
+  // 클릭 직후에는 이동이 조금 늦게 시작될 수 있어 잠깐(최대 0.35초) 지켜본다
+  for (let i = 0; i < 7 && !c.isLoading(); i++) { await sleep(50); c = ready(); }
   if (!c.isLoading()) return;
-  await Promise.race([
-    new Promise((r) => c.once("did-stop-loading", r)),
-    sleep(timeoutMs),
-  ]);
-  await sleep(300);
+  const end = Date.now() + timeoutMs;
+  while (c.isLoading() && Date.now() < end) { await sleep(100); c = ready(); }
+  await sleep(150); // 화면 그리기 여유
 }
 
 function cap(text, label = "페이지") {
@@ -275,7 +309,34 @@ async function naverSearch(query, kind = "all") {
   return `${where()}\n\n${cap(await call("__cb.text()"))}`;
 }
 
-const getPageText = async () => `${where()}\n\n${cap(await call("__cb.text()"))}`;
+// contains: 쉼표로 나눈 낱말이 들어 있는 줄(과 앞뒤 한 줄)만 돌려준다 → 긴 페이지를 다 읽지 않아도 됨
+async function getPageText(contains, maxChars) {
+  let text = await call("__cb.text()");
+  if (contains) {
+    const keys = String(contains).split(",").map((k) => k.trim().toLowerCase()).filter(Boolean);
+    const lines = text.split("\n"), keep = new Set();
+    lines.forEach((l, i) => { if (keys.some((k) => l.toLowerCase().includes(k))) [i - 1, i, i + 1].forEach((j) => j >= 0 && j < lines.length && keep.add(j)); });
+    const picked = [...keep].sort((a, b) => a - b);
+    const out = []; let last = -2;
+    for (const i of picked) { if (i > last + 1 && out.length) out.push("…"); out.push(lines[i]); last = i; }
+    text = out.length ? `(「${keys.join(", ")}」이(가) 들어 있는 부분만 ${picked.length}줄)\n` + out.join("\n") : `「${keys.join(", ")}」이(가) 들어 있는 줄이 없습니다.`;
+  }
+  if (maxChars && text.length > maxChars) text = text.slice(0, maxChars) + `\n…(${maxChars}자까지만)`;
+  return `${where()}\n\n${cap(text)}`;
+}
+
+// 글자가 화면에 나타날(또는 사라질) 때까지 기다린다. 고정 시간 대기보다 빠르고 확실하다
+async function waitFor(text, gone = false, timeoutSec = 10) {
+  const end = Date.now() + Math.min(60, Math.max(1, timeoutSec)) * 1000;
+  const t0 = Date.now();
+  while (Date.now() < end) {
+    let has = false;
+    try { has = (await call("__cb.text()")).includes(text); } catch {}
+    if (has !== gone) return `${((Date.now() - t0) / 1000).toFixed(1)}초 만에 「${text}」이(가) ${gone ? "사라졌습니다" : "나타났습니다"}. ${where()}`;
+    await sleep(250);
+  }
+  throw new Error(`${timeoutSec}초 동안 「${text}」이(가) ${gone ? "사라지지 않았습니다" : "나타나지 않았습니다"}. ${where()}`);
+}
 
 async function readPage(filter, ref, depth = 15) {
   const tree = await call(`__cb.readPage(${JSON.stringify(filter || null)}, ${JSON.stringify(ref || null)}, ${Number(depth) || 15})`);
@@ -525,7 +586,12 @@ async function screenshot(region) {
   return img.resize({ width: vp.w, height: vp.h }).toPNG().toString("base64");
 }
 
+// 멈춤을 바로 반영하며 기다리기 (run_steps의 wait)
+async function pauseAwareSleep(ms) { const end = Date.now() + ms; while (Date.now() < end) { ready(); await sleep(Math.min(100, end - Date.now())); } ready(); }
+
 module.exports = {
+  pauseAwareSleep, waitFor, setOnSessionChange, ownerOf, pauseTab, resumeTab, isPaused, takeResumedNote, PAUSED_MSG,
+  setStartPolicy: (fn) => { startInNewTab = fn; },
   setActive, setTabs, setBookmarks, setShoppingGuard, resolveSession, inSession, currentTabId, useCurrentTab, listBookmarks, addBookmark, waitReady, listTabs, newTab, newWindow, switchTab, closeTab, navigate, naverSearch, getPageText, readPage, find, click,
   typeText, pressKey, scroll, scrollTo, formInput, screenshot, where, setConfirm,
 };

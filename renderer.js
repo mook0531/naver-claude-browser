@@ -52,6 +52,17 @@ function renderTabs() {
       a.onclick = (e) => { e.stopPropagation(); tabsApi.mute(t.id); };
       el.append(a);
     }
+    if (t.claude) { // Claude 작업 공간: 색 띠 + 이름표 (작업 중이면 깜빡임, 멈추면 회색)
+      el.classList.add("claude");
+      if (t.working && !t.claude.paused) el.classList.add("working");
+      if (t.claude.paused) el.classList.add("paused");
+      el.style.setProperty("--claude-color", t.claude.color);
+      const badge = document.createElement("span");
+      badge.className = "claude-badge";
+      badge.textContent = narrow ? "🤖" : "🤖 " + t.claude.name.replace("Claude ", "");
+      el.title = `${t.claude.name}의 작업 탭${t.claude.paused ? " (멈춤)" : t.working ? " · " + t.working : ""}\n` + el.title;
+      el.append(badge);
+    }
     const close = document.createElement("button");
     close.className = "close"; close.title = "탭 닫기 (Ctrl+W)"; close.innerHTML = CLOSE_SVG;
     close.onpointerdown = (e) => e.stopPropagation();
@@ -78,8 +89,32 @@ function renderTabs() {
   $("zoom-badge").textContent = "🔍 " + (a.zoom || 100) + "%";
   if (lastActive !== state.activeId) { lastActive = state.activeId; if (!$("findbar").hidden) closeFind(); }
   updateStar();
+  renderClaudeBar();
 }
 let lastActive = null;
+
+// ---------- Claude 작업 막대: 멈춤 / 내가 이어받기 / 다시 맡기기 ----------
+// 지금 보는 탭이 Claude 작업 탭이면, Claude가 일하는 동안과 끝난 뒤 1분 동안, 그리고 멈춘 동안 보인다
+let claudeBarTimer = null;
+function renderClaudeBar() {
+  clearTimeout(claudeBarTimer);
+  const t = activeTab(), c = t && t.claude, bar = $("claude-bar");
+  const recent = c && Date.now() - c.lastUsed < 60000;
+  if (!c || (!c.paused && !t.working && !recent)) { bar.hidden = true; return; }
+  bar.hidden = false;
+  bar.style.setProperty("--claude-color", c.color);
+  bar.classList.toggle("paused", !!c.paused);
+  bar.classList.toggle("working", !!t.working && !c.paused);
+  $("claude-text").textContent = c.paused
+    ? `✋ ${c.name} 작업을 멈췄습니다. 직접 조작하셔도 됩니다.`
+    : `🤖 ${c.name}의 작업 탭 · ${t.working || "다음 동작 준비 중"}`;
+  $("claude-pause").hidden = $("claude-takeover").hidden = !!c.paused;
+  $("claude-resume").hidden = !c.paused;
+  if (!c.paused && !t.working) claudeBarTimer = setTimeout(renderClaudeBar, Math.max(1000, 60000 - (Date.now() - c.lastUsed)));
+}
+$("claude-pause").onclick = () => window.api.claudePause(state.activeId, false);
+$("claude-takeover").onclick = () => window.api.claudePause(state.activeId, true);
+$("claude-resume").onclick = () => window.api.claudeResume(state.activeId);
 let lastShownTab = null, urlDirty = false; // urlDirty: 사용자가 주소창에 입력 중
 
 // 탭 끌기: 좌우로 끌면 순서 바꾸기, 아래·위로 끌어내면 새 창 (크롬과 같음)
@@ -668,7 +703,10 @@ window.api.onNotice(showNotice);
 let mcpTimer = null;
 window.api.onMcpActivity((label) => {
   clearTimeout(mcpTimer);
-  if (label) { $("mcp-activity").textContent = "🤖 Claude가 조작 중 · " + label; $("mcp-activity").hidden = false; document.title = "🤖 " + label; }
+  if (label) {
+    const shownIsClaude = activeTab() && activeTab().claude && !activeTab().claude.paused && activeTab().working; // 작업 막대가 이미 보여 줌
+    $("mcp-activity").textContent = "🤖 Claude가 다른 탭에서 조작 중 · " + label; $("mcp-activity").hidden = !!shownIsClaude; document.title = "🤖 " + label;
+  }
   else mcpTimer = setTimeout(() => { $("mcp-activity").hidden = true; document.title = BASE_TITLE; }, 1500);
 });
 

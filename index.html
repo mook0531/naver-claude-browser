@@ -40,6 +40,14 @@
       <input id="modal-input" type="text" spellcheck="false" autocomplete="off">
       <div class="modal-row"><button id="modal-cancel">취소</button><button id="modal-ok">확인</button></div>
     </div>
+    <div id="claude-bar" hidden>
+      <span id="claude-dot"></span>
+      <span id="claude-text"></span>
+      <span class="grow"></span>
+      <button id="claude-pause" title="Claude의 브라우저 작업을 바로 멈춥니다">⏸ 멈춤</button>
+      <button id="claude-takeover" title="Claude를 멈추고 내가 직접 조작합니다">✋ 내가 이어받기</button>
+      <button id="claude-resume" class="primary" title="멈춘 곳부터 Claude가 이어서 합니다">▶ Claude에게 다시 맡기기</button>
+    </div>
     <div id="mcp-activity" hidden></div>
     <div id="views"></div>
   </div>
