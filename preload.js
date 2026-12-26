@@ -1,6 +1,8 @@
 // 렌더러(위쪽 화면: 탭 막대·주소창·북마크·대화창)에 안전하게 노출할 API
 // 페이지 자체는 main 프로세스가 탭마다 WebContentsView로 띄운다.
 const { contextBridge, ipcRenderer } = require("electron");
+// 확장 프로그램 툴바 (<browser-action-list>): 주소창 오른쪽에 확장 아이콘과 팝업
+try { require("electron-chrome-extensions/browser-action").injectBrowserAction(); } catch (e) { console.error("확장 툴바를 불러오지 못함:", e.message); }
 
 contextBridge.exposeInMainWorld("api", {
   // 앱 안 대화창 (Claude API)

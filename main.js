@@ -1,6 +1,9 @@
 // 메인 프로세스: 창 생성, API 키 보관, Claude 호출
-const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, screen, dialog, Menu, shell, clipboard, webContents, net, Tray, nativeImage } = require("electron");
+const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, screen, dialog, Menu, MenuItem, shell, clipboard, webContents, net, Tray, nativeImage } = require("electron");
 const { createUpdater } = require("./updater");
+let setupExtensions = null; // 부품 설치가 덜 됐어도 브라우저는 켜지게
+try { ({ setupExtensions } = require("./extensions")); } catch (e) { console.error("확장 프로그램 기능을 불러오지 못함:", e.message); }
+let extensions = null; // 크롬 확장 프로그램 (app 준비 후)
 const path = require("path");
 const fs = require("fs");
 const Anthropic = require("@anthropic-ai/sdk");
@@ -113,7 +116,7 @@ const HOME = "https://www.naver.com/";
 // ---------- 내부 화면 (크롬의 chrome://newtab, chrome://history 같은 것) ----------
 // 주소창에는 browser://이름 으로 보이고, 실제로는 앱 폴더 pages/이름.html 을 연다
 const PAGES_BASE = pathToFileURL(path.join(__dirname, "pages") + path.sep).href;
-const INTERNAL = ["newtab", "history", "downloads", "passwords", "skills"];
+const INTERNAL = ["newtab", "history", "downloads", "passwords", "skills", "extensions"];
 const NEWTAB = "browser://newtab";
 function realUrl(u) {
   const m = /^browser:\/\/([a-z]+)\/?(.*)$/i.exec(u || "");
@@ -152,6 +155,7 @@ function createWindow(url, { background = false, adoptTab = null, at = null, hid
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: false, // 이 앱의 화면(index.html)만 여는 창: 확장 프로그램 툴바 부품을 불러오기 위해
     },
   });
   // 페이지 자리: 화면이 실제 위치를 알려주기 전까지 쓸 대략적인 값
@@ -439,6 +443,7 @@ function createTab(info, url = HOME, { activate = true, focus = "page", index, a
   const wc = view.webContents;
   tabMap.set(id, { view, wc, winId: info.win.id });
   if (info.claudeWork) wc.setBackgroundThrottling(false); // 화면에 안 보여도 느려지지 않게
+  if (extensions) extensions.ext.addTab(wc, info.win); // 확장 프로그램이 이 탭을 알게
   // 탭은 다른 창으로 옮겨질 수 있으므로(탭 끌어내기) 항상 지금 속한 창을 쓴다
   const cur = () => { const t = tabMap.get(id); return (t && wins.get(t.winId)) || info; };
   if (typeof index === "number") info.order.splice(index, 0, id); else info.order.push(id);
@@ -493,6 +498,7 @@ function createTab(info, url = HOME, { activate = true, focus = "page", index, a
 function activateTab(info, id, { focus = "page" } = {}) {
   if (!tabMap.has(id)) return;
   info.activeTab = id;
+  if (extensions && tabMap.get(id)) extensions.ext.selectTab(tabMap.get(id).wc);
   for (const tid of info.order) { const t = tabMap.get(tid); if (t) t.view.setVisible(tid === id); }
   layout(info);
   // 이 창을 보고 있거나, Claude가 이 창에서 일하던 중이면 Claude의 대상 탭도 바꾼다
@@ -546,6 +552,7 @@ function moveTab(id, target, index) {
     if (src.htmlFull === id) src.htmlFull = null;
   }
   t.winId = target.win.id;
+  if (extensions) extensions.ext.addTab(t.wc, target.win); // 확장 프로그램에도 옮긴 창을 알림
   target.order.splice(Math.max(0, Math.min(index, target.order.length)), 0, id);
   target.win.contentView.addChildView(t.view);
   activateTab(target, id);
@@ -596,6 +603,10 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
     { type: "separator" },
     { label: "비밀번호 관리자", click: cmd("passwords") },
     { label: "저장된 작업 (Claude)", click: cmd("skills") },
+    { label: "확장 프로그램", submenu: [
+      { label: "확장 프로그램 관리", click: cmd("extensions") },
+      { label: "크롬 웹 스토어 열기", click: () => createTab(info, "https://chromewebstore.google.com/category/extensions?hl=ko") },
+    ] },
     { label: "Claude는 숨어서 작업 (트레이 아이콘)", type: "checkbox", checked: hiddenOn(),
       click: (m) => { savePrefs({ ...loadPrefs(), claudeHidden: m.checked }); updateTray(); } },
     { label: "Claude는 새 탭에서 작업 시작", type: "checkbox", checked: loadPrefs().claudeNewTab !== false,
@@ -914,6 +925,16 @@ ipcMain.handle("bm:choose-folder", (e, id, x, y) => new Promise((resolve) => {
 // 크롬 북마크 가져오기: 크롬의 모든 프로필에 있는 Bookmarks 파일(JSON)을 읽어 중복 없이 추가
 // 크롬에 로그인해 쓰면(동기화를 켜지 않은 경우) 새 북마크가 'AccountBookmarks' 파일에 따로 저장되므로 둘 다 읽는다
 function chromeBookmarkFiles() { return [...chromeProfileFiles("Bookmarks"), ...chromeProfileFiles("AccountBookmarks")]; }
+function chromeProfileDirs() {
+  const home = require("os").homedir();
+  const roots = process.platform === "win32"
+    ? [path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "Google", "Chrome", "User Data")]
+    : process.platform === "darwin" ? [path.join(home, "Library", "Application Support", "Google", "Chrome")]
+      : [path.join(home, ".config", "google-chrome"), path.join(home, ".config", "chromium")];
+  const out = [];
+  for (const r of roots) { let ds = []; try { ds = fs.readdirSync(r); } catch { continue; } for (const d of ds) if (d === "Default" || /^Profile \d+$/.test(d)) out.push(path.join(r, d)); }
+  return out;
+}
 function chromeProfileFiles(name) {
   const home = require("os").homedir();
   const roots = process.platform === "win32"
@@ -1216,7 +1237,7 @@ async function savePageAs(info, wc) {
 
 function pageCommand(info, key) {
   const wc = activeWc(info);
-  if (key === "history" || key === "downloads" || key === "passwords" || key === "skills") return openInternal(info, key);
+  if (key === "history" || key === "downloads" || key === "passwords" || key === "skills" || key === "extensions") return openInternal(info, key);
   if (key === "fullscreen") return info.win.setFullScreen(!info.win.isFullScreen());
   if (key === "find") return sendTo(info, "ui:find");
   if (!wc) return;
@@ -1291,7 +1312,10 @@ function showContextMenu(info, wc, p, popupWin) {
   }
   sep();
   items.push({ label: "검사", click: () => { wc.inspectElement(p.x, p.y); } });
-  Menu.buildFromTemplate(items).popup({ window: popupWin || info.win });
+  const menu = Menu.buildFromTemplate(items);
+  const extItems = extensions ? extensions.contextItems(wc, p) : []; // 확장 프로그램이 추가한 메뉴
+  if (extItems.length) { menu.insert(0, new MenuItem({ type: "separator" })); extItems.reverse().forEach((m) => menu.insert(0, m)); }
+  menu.popup({ window: popupWin || info.win });
 }
 
 // 탭에서 마우스 오른쪽 버튼 (크롬과 같은 항목)
@@ -1519,6 +1543,15 @@ internal("pwNeverRemove", (_e, origin) => { pwStore.removeNever(origin); return 
 // 저장된 작업(스킬) 화면
 const skillStore = createSkillStore(path.join(app.getPath("userData"), "skills.json"));
 internal("skillsList", () => skillStore.list());
+// 확장 프로그램 관리 화면
+internal("extList", async () => { if (extensions) await extensions.ready; return extensions ? extensions.list() : []; });
+internal("extChrome", () => (extensions ? extensions.chromeInstalled() : []));
+internal("extStore", (e, id) => { const t = tabMap.get(tabIdOfWc(e.sender)); const info = (t && wins.get(t.winId)) || currentWin();
+  createTab(info, id && /^[a-p]{32}$/.test(id) ? `https://chromewebstore.google.com/detail/${id}?hl=ko` : "https://chromewebstore.google.com/category/extensions?hl=ko"); return true; });
+internal("extRemove", async (e, id, name) => {
+  if (!(await confirmBox(e, `확장 프로그램 "${name}"을(를) 삭제할까요?`, "", "삭제"))) return false;
+  await extensions.remove(id); return true;
+});
 internal("skillsRemove", async (e, name) => {
   if (!(await confirmBox(e, `저장된 작업 「${name}」을(를) 지울까요?`, "지우면 Claude가 이 작업 순서를 더 이상 불러올 수 없습니다.", "지우기"))) return false;
   return skillStore.remove(name);
@@ -1598,6 +1631,16 @@ if (!app.requestSingleInstanceLock()) {
     installDownloads();
     // 직원 PC: 앱 폴더에 넣어 둔 회사 공용 키 파일(naver-api-key.json)이 있으면 등록
     if (naverApi.importSharedKeyFile(__dirname)) console.log("네이버 쇼핑 API 키를 등록했습니다.");
+    if (setupExtensions) extensions = setupExtensions({
+      session: session.defaultSession, app, dialog, logger, chromeProfileDirs,
+      tabs: {
+        createTab: (d) => { const info = currentWin() || createWindow(); const id = createTab(info, d.url || NEWTAB, { activate: d.active !== false }); return [tabMap.get(id).wc, info.win]; },
+        selectTab: (wc) => { const id = tabIdOfWc(wc); if (id) activateTab(wins.get(tabMap.get(id).winId), id); },
+        removeTab: (wc) => { const id = tabIdOfWc(wc); if (id) closeTab(wins.get(tabMap.get(id).winId), id); },
+        createWindow: (d) => createWindow(Array.isArray(d.url) ? d.url[0] : d.url).win,
+        focusedWindow: () => BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0],
+      },
+    });
     buildMenu();
     // Claude가 도구를 쓰려고 켠 경우: 하던 작업을 가로채지 않게 포커스 없이 띄운다
     if (process.argv.includes("--from-claude") && hiddenOn()) logger.log("INFO", "Claude가 숨김 모드로 실행 (트레이 아이콘만)");

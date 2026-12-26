@@ -174,3 +174,8 @@ body.html-full #tabbar, body.html-full #toolbar, body.html-full #bookmarks, body
 #update-bar button { border: 1px solid #ceead6; background: #fff; color: inherit; border-radius: 14px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
 #update-bar button.primary { background: #188038; color: #fff; border-color: #188038; }
 @media (prefers-color-scheme: dark) { #update-bar { background: #1e3a2a; color: #81c995; border-bottom-color: #2d5a3d; } #update-bar button { background: #303134; border-color: #5f6368; } }
+
+/* ---------- 확장 프로그램 툴바 ---------- */
+#ext-actions { display: flex; align-items: center; gap: 2px; }
+#ext-actions::part(action) { width: 28px; height: 28px; border-radius: 50%; background-size: 16px; }
+#ext-actions::part(action):hover { background-color: rgba(60,64,67,.08); }
