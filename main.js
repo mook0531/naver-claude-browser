@@ -1722,7 +1722,7 @@ if (!app.requestSingleInstanceLock()) {
     installDownloads();
     // 직원 PC: 앱 폴더에 넣어 둔 회사 공용 키 파일(naver-api-key.json)이 있으면 등록
     if (naverApi.importSharedKeyFile(__dirname)) console.log("네이버 쇼핑 API 키를 등록했습니다.");
-    if (setupExtensions) extensions = setupExtensions({
+    if (setupExtensions) try { extensions = setupExtensions({
       session: session.defaultSession, app, dialog, logger, chromeProfileDirs,
       tabs: {
         createTab: (d) => { const info = currentWin() || createWindow(); const id = createTab(info, d.url || NEWTAB, { activate: d.active !== false }); return [tabMap.get(id).wc, info.win]; },
@@ -1731,7 +1731,7 @@ if (!app.requestSingleInstanceLock()) {
         createWindow: (d) => createWindow(Array.isArray(d.url) ? d.url[0] : d.url).win,
         focusedWindow: () => BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0],
       },
-    });
+    }); } catch (e) { logger.log("ERROR", "확장 프로그램 기능을 켜지 못함 (브라우저는 계속):", e.message); extensions = null; }
     buildMenu();
     // Claude가 도구를 쓰려고 켠 경우: 하던 작업을 가로채지 않게 포커스 없이 띄운다
     if (process.argv.includes("--from-claude") && hiddenOn()) logger.log("INFO", "Claude가 숨김 모드로 실행 (트레이 아이콘만)");
