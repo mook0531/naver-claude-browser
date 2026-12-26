@@ -6,9 +6,12 @@ try { require("electron-chrome-extensions/browser-action").injectBrowserAction()
 
 contextBridge.exposeInMainWorld("api", {
   // 앱 안 대화창 (Claude API)
-  hasKey: () => ipcRenderer.invoke("settings:hasKey"),
-  saveKey: (key) => ipcRenderer.invoke("settings:saveKey", key),
-  ask: (requestId, messages, model) => ipcRenderer.invoke("claude:ask", { requestId, messages, model }),
+  hasKey: (provider) => ipcRenderer.invoke("settings:hasKey", provider),
+  saveKey: (key, provider) => ipcRenderer.invoke("settings:saveKey", key, provider),
+  ask: (requestId, messages, model, provider) => ipcRenderer.invoke("claude:ask", { requestId, messages, model, provider }),
+  aiProviders: () => ipcRenderer.invoke("ai:providers"),
+  aiModels: (provider) => ipcRenderer.invoke("ai:models", provider),
+  aiOpenKeyPage: (provider) => ipcRenderer.invoke("ai:openKeyPage", provider),
   abort: (requestId) => ipcRenderer.invoke("claude:abort", requestId),
   onDelta: (cb) => ipcRenderer.on("claude:delta", (_e, data) => cb(data)),
 

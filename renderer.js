@@ -726,22 +726,43 @@ $("toggle-panel").onclick = togglePanel;
 $("collapse-panel").onclick = () => setPanel(false);
 
 // ---------- 설정 ----------
-// 고른 모델은 다음 실행 때도 기억
-try { const m = localStorage.getItem("model"); if (m) $("model").value = m; } catch {}
-if (!$("model").value) $("model").value = "claude-haiku-5-5";
-$("model").onchange = () => { try { localStorage.setItem("model", $("model").value); } catch {} };
+// 대화할 AI 고르기 (Claude · ChatGPT · Gemini). 고른 AI와 AI별 모델은 다음 실행 때도 기억
+let providers = [], provider = "anthropic";
+const ls = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+const pInfo = () => providers.find((p) => p.id === provider) || { id: provider, name: "Claude", keyHint: "API 키" };
+const aiName = () => pInfo().name;
+async function selectProvider(id, { quiet } = {}) {
+  if (current) return; // 답변 받는 중에는 바꾸지 않음
+  provider = id; ls.set("provider", id);
+  document.querySelectorAll("#provider-tabs .pv").forEach((b) => b.classList.toggle("on", b.dataset.p === id));
+  $("key").placeholder = pInfo().keyHint || "API 키";
+  $("send").textContent = `${aiName()}에게 보내기`;
+  const models = await window.api.aiModels(id);
+  const sel = $("model"); sel.textContent = "";
+  for (const m of models) { const o = document.createElement("option"); o.value = m.id; o.textContent = m.label; sel.append(o); }
+  const saved = ls.get("model:" + id) || (id === "anthropic" ? ls.get("model") : null);
+  if (saved && models.some((m) => m.id === saved)) sel.value = saved;
+  const has = await window.api.hasKey(id);
+  $("key-box").hidden = has;
+  if (!quiet) setStatus(has ? `${aiName()}와 대화합니다.` : `${aiName()}를 쓰려면 API 키를 입력하세요. (키 받기 → 발급 페이지)`);
+}
+$("model").onchange = () => ls.set("model:" + provider, $("model").value);
+document.querySelectorAll("#provider-tabs .pv").forEach((b) => (b.onclick = () => selectProvider(b.dataset.p)));
 $("settings").onclick = () => { $("key-box").hidden = !$("key-box").hidden; };
+$("get-key").onclick = () => window.api.aiOpenKeyPage(provider);
 $("save-key").onclick = async () => {
   if (!$("key").value.trim()) return;
-  await window.api.saveKey($("key").value);
+  await window.api.saveKey($("key").value, provider);
   $("key").value = "";
   $("key-box").hidden = true;
-  setStatus("API 키를 저장했습니다.");
+  setStatus(`${aiName()} API 키를 저장했습니다.`);
+  selectProvider(provider, { quiet: true }); // 키로 실제 모델 목록 다시 받기
 };
-window.api.hasKey().then((has) => { if (!has) { $("key-box").hidden = false; setStatus("먼저 API 키를 입력하세요."); } });
+window.api.aiProviders().then((list) => { providers = list; return selectProvider(ls.get("provider") || "anthropic", { quiet: true }); })
+  .then(() => window.api.hasKey(provider)).then((has) => { if (!has) setStatus(`먼저 ${aiName()} API 키를 입력하세요.`); });
 
 // ---------- 대화 ----------
-let history = [];        // Claude API로 보내는 messages
+let history = [];        // AI에게 보내는 대화 기록 (AI를 바꿔도 이어서 보냄)
 let current = null;      // { requestId, el }
 
 function addMsg(cls, text, meta) {
@@ -790,13 +811,15 @@ async function send(question) {
   const requestId = crypto.randomUUID();
   current = { requestId, el: addMsg("assistant", "") };
   busy(true);
-  setStatus("Claude가 생각 중...");
+  const who = aiName();
+  current.el.dataset.ai = who;
+  setStatus(`${who}가 생각 중...`);
 
-  const res = await window.api.ask(requestId, history, $("model").value);
+  const res = await window.api.ask(requestId, history, $("model").value, provider);
   if (res.ok) {
     current.el.textContent = res.text;
     history.push({ role: "assistant", content: res.text });
-    setStatus(`완료 (${$("model").selectedOptions[0].text.split(" ·")[0]}) · 입력 ${res.usage.input_tokens.toLocaleString()} / 출력 ${res.usage.output_tokens.toLocaleString()} 토큰`);
+    setStatus(`완료 (${who} · ${$("model").selectedOptions[0].text.split(" ·")[0]}) · 입력 ${res.usage.input_tokens.toLocaleString()} / 출력 ${res.usage.output_tokens.toLocaleString()} 토큰`);
   } else {
     if (!current.el.textContent) current.el.remove();
     addMsg("error", res.error);

@@ -199,3 +199,12 @@ body.html-full #tabbar, body.html-full #toolbar, body.html-full #bookmarks, body
 #ver-dot { position: absolute; right: 5px; top: 5px; width: 8px; height: 8px; border-radius: 50%; display: none; }
 #ver-btn.ready #ver-dot { display: block; background: #1e8e3e; }
 #ver-btn.warn #ver-dot { display: block; background: #f9ab00; }
+
+/* ---------- 대화창 AI 고르기 ---------- */
+#provider-tabs { display: flex; gap: 2px; background: #f1f3f4; border-radius: 16px; padding: 2px; }
+#provider-tabs .pv { border: 0; background: transparent; border-radius: 14px; padding: 3px 8px 3px 4px; font: 12px system-ui, sans-serif; color: #5f6368; display: flex; align-items: center; gap: 4px; cursor: pointer; }
+#provider-tabs .pv i { font-style: normal; width: 16px; height: 16px; border-radius: 50%; background: var(--c); color: #fff; font: 700 10px/16px system-ui, sans-serif; text-align: center; filter: grayscale(1); opacity: .6; }
+#provider-tabs .pv.on { background: #fff; color: #202124; box-shadow: 0 1px 2px rgba(0,0,0,.15); }
+#provider-tabs .pv.on i { filter: none; opacity: 1; }
+#panel-head { flex-wrap: wrap; gap: 6px; }
+.msg.assistant[data-ai]::before { content: attr(data-ai); display: block; font-size: 11px; color: #80868b; margin-bottom: 2px; }
