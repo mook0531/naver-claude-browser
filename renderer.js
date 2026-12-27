@@ -33,13 +33,34 @@ function tabIcon(t) {
 function renderTabs() {
   if (dragging) return;
   const bar = $("tabbar");
-  bar.querySelectorAll(".tab").forEach((e) => e.remove());
-  const narrow = state.tabs.length > 0 && (bar.clientWidth - 260) / state.tabs.length < 80;
+  bar.querySelectorAll(".tab, .tab-group").forEach((e) => e.remove());
+  const groups = state.groups || {};
+  const shownCount = state.tabs.filter((t) => !t.pinned && !(t.group && groups[t.group] && groups[t.group].collapsed)).length;
+  const pinnedCount = state.tabs.filter((t) => t.pinned).length;
+  const narrow = shownCount > 0 && (bar.clientWidth - 260 - pinnedCount * 42) / shownCount < 80;
+  let prevGroup = null;
   for (const t of state.tabs) {
+    const g = t.group && groups[t.group];
+    if (g && t.group !== prevGroup) { // 그룹 이름표 (누르면 접기/펼치기, 오른쪽 클릭은 그룹 메뉴)
+      const chip = document.createElement("div");
+      chip.className = "tab-group" + (g.collapsed ? " collapsed" : "");
+      chip.style.setProperty("--gc", g.color);
+      const n = state.tabs.filter((x) => x.group === t.group).length;
+      chip.textContent = g.name || (g.collapsed ? String(n) : "");
+      if (!g.name) chip.classList.add("noname");
+      chip.title = `${g.name || "이름 없는 그룹"} · 탭 ${n}개\n누르면 ${g.collapsed ? "펼치기" : "접기"} · 오른쪽 클릭: 이름·색깔·닫기`;
+      chip.onclick = () => tabsApi.groupToggle(t.group);
+      chip.oncontextmenu = (e) => { e.preventDefault(); tabsApi.groupMenu(t.group); };
+      chip.ondblclick = (e) => e.stopPropagation();
+      bar.insertBefore(chip, $("new-tab"));
+    }
+    prevGroup = t.group || null;
     const el = document.createElement("div");
-    el.className = "tab" + (t.id === state.activeId ? " active" : "") + (narrow ? " narrow" : "");
+    el.className = "tab" + (t.id === state.activeId ? " active" : "") + (narrow ? " narrow" : "")
+      + (t.pinned ? " pinned" : "") + (g ? " grouped" : "") + (g && g.collapsed ? " collapsed" : "") + (t.sleeping ? " sleeping" : "");
+    if (g) el.style.setProperty("--gc", g.color);
     el.dataset.id = t.id;
-    el.title = (t.title || t.url || "") + (t.url && !isNewTab(t.url) ? "\n" + t.url : "");
+    el.title = (t.title || t.url || "") + (t.url && !isNewTab(t.url) ? "\n" + t.url : "") + (t.sleeping ? "\n💤 메모리 절약을 위해 쉬는 중 · 누르면 다시 불러옵니다" : "") + (t.pinned ? "\n📌 고정된 탭" : "");
     el.append(tabIcon(t));
     const title = document.createElement("span");
     title.className = "title";
@@ -168,6 +189,11 @@ function makeTabDraggable(el, t) {
   };
 }
 tabsApi.onState((s) => { state = s; renderTabs(); });
+tabsApi.onAskGroupName(async (gid) => {
+  const g = (state.groups || {})[gid];
+  const name = await askName("탭 그룹 이름", g ? g.name : "");
+  if (name !== null) tabsApi.groupRename(gid, name);
+});
 tabsApi.getState().then((s) => { state = s; renderTabs(); });
 window.api.onFocusAddress(() => { $("url").focus(); $("url").select(); });
 

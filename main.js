@@ -337,10 +337,13 @@ const allWins = () => [...wins.values()].filter((w) => !w.win.isDestroyed());
 function tabState(info) {
   return {
     activeId: info.activeTab,
+    groups: info.groups || {},
     tabs: info.order.map((id) => {
       const t = tabMap.get(id);
       if (!t || t.wc.isDestroyed()) return { id, title: "", url: "" };
-      return { id, title: t.wc.getTitle(), url: displayUrl(t.wc.getURL()), loading: t.wc.isLoading(), favicon: t.favicon || "",
+      const extra = { pinned: !!t.pinned, group: t.group || null, sleeping: !!t.sleeping };
+      if (t.sleeping) return { id, ...extra, title: t.sleeping.title, url: t.sleeping.url, favicon: t.favicon || "", zoom: 100, canGoBack: true, canGoForward: false };
+      return { id, ...extra, title: t.wc.getTitle(), url: displayUrl(t.wc.getURL()), loading: t.wc.isLoading(), favicon: t.favicon || "",
         zoom: Math.round(t.wc.getZoomFactor() * 100), audible: t.wc.isCurrentlyAudible(), muted: t.wc.isAudioMuted(),
         claude: driver.ownerOf(id), working: claudeWorking.get(id) || "",
         canGoBack: t.wc.navigationHistory.canGoBack(), canGoForward: t.wc.navigationHistory.canGoForward() };
@@ -467,11 +470,13 @@ const sessionPath = () => path.join(app.getPath("userData"), "last-session.json"
 const restoreOn = () => loadPrefs().restoreSession !== false;
 function saveSession() {
   try {
+    const urlOf = (t) => (t.sleeping ? t.sleeping.url : displayUrl(t.wc.getURL()) || "");
     const list = allWins().filter((w) => !w.claudeWork && w.win.isVisible()).map((w) => {
-      const tabs = w.order.map((id) => tabMap.get(id)).filter((t) => t && !t.wc.isDestroyed())
-        .map((t) => displayUrl(t.wc.getURL()) || "").filter((u) => /^(https?:|browser:\/\/)/i.test(u));
-      const active = Math.max(0, w.order.filter((id) => { const t = tabMap.get(id); return t && !t.wc.isDestroyed() && /^(https?:|browser:\/\/)/i.test(displayUrl(t.wc.getURL()) || ""); }).indexOf(w.activeTab));
-      return { tabs, active, bounds: w.win.isMaximized() ? null : w.win.getBounds(), maximized: w.win.isMaximized() };
+      const ids = w.order.filter((id) => { const t = tabMap.get(id); return t && !t.wc.isDestroyed() && /^(https?:|browser:\/\/)/i.test(urlOf(t)); });
+      const tabs = ids.map((id) => urlOf(tabMap.get(id)));
+      const meta = ids.map((id) => { const t = tabMap.get(id); return { pinned: !!t.pinned, group: t.group || null }; });
+      const active = Math.max(0, ids.indexOf(w.activeTab));
+      return { tabs, meta, groups: w.groups || {}, active, bounds: w.win.isMaximized() ? null : w.win.getBounds(), maximized: w.win.isMaximized() };
     }).filter((w) => w.tabs.length && !(w.tabs.length === 1 && w.tabs[0] === NEWTAB));
     if (!list.length) return; // 창을 모두 닫았으면 마지막 저장을 그대로 둔다 (다음에 그 창을 다시 연다)
     fs.writeFileSync(sessionPath(), JSON.stringify({ t: Date.now(), windows: list.slice(0, 10) }));
@@ -487,6 +492,9 @@ function restoreSession() {
     if (w.bounds) try { info.win.setBounds(w.bounds); } catch {}
     if (w.maximized) info.win.maximize();
     for (const u of tabs.slice(1)) createTab(info, u, { activate: false });
+    info.groups = JSON.parse(JSON.stringify(w.groups || {}));
+    (w.meta || []).slice(0, info.order.length).forEach((m, k) => { const t = tabMap.get(info.order[k]); if (t && m) { t.pinned = !!m.pinned; t.group = m.group && info.groups[m.group] ? m.group : null; } });
+    normalizeOrder(info); cleanGroups(info);
     const act = info.order[Math.min(w.active || 0, info.order.length - 1)];
     if (act) activateTab(info, act);
   }
@@ -744,6 +752,11 @@ function createTab(info, url = HOME, { activate = true, focus = "page", index, a
 
 function activateTab(info, id, { focus = "page" } = {}) {
   if (!tabMap.has(id)) return;
+  const prev = tabMap.get(info.activeTab); if (prev) prev.lastActive = Date.now();
+  wakeTab(id);
+  tabMap.get(id).lastActive = Date.now();
+  // 접힌 그룹의 탭을 열면 그룹을 펼친다
+  const g = tabMap.get(id).group; if (g && info.groups && info.groups[g] && info.groups[g].collapsed) info.groups[g].collapsed = false;
   info.activeTab = id;
   if (extensions && tabMap.get(id)) extensions.ext.selectTab(tabMap.get(id).wc);
   for (const tid of info.order) { const t = tabMap.get(tid); if (t) t.view.setVisible(tid === id); }
@@ -761,10 +774,11 @@ function closeTab(info, id) {
   const t = tabMap.get(id);
   if (!t) return;
   const i = info.order.indexOf(id);
-  if (!t.wc.isDestroyed() && t.wc.getURL()) { closedTabs.push({ url: displayUrl(t.wc.getURL()), winId: info.win.id, index: i }); if (closedTabs.length > 25) closedTabs.shift(); }
+  if (!t.wc.isDestroyed() && t.wc.getURL()) { closedTabs.push({ url: t.sleeping ? t.sleeping.url : displayUrl(t.wc.getURL()), winId: info.win.id, index: i }); if (closedTabs.length > 25) closedTabs.shift(); }
   info.order.splice(i, 1);
   tabMap.delete(id);
   claudeWorking.delete(id);
+  cleanGroups(info);
   try { info.win.contentView.removeChildView(t.view); } catch {}
   if (!t.wc.isDestroyed()) t.wc.close();
   if (!info.order.length) { info.win.close(); return; } // 마지막 탭을 닫으면 그 창을 닫는다
@@ -790,6 +804,10 @@ function moveTab(id, target, index) {
     const o = src.order, from = o.indexOf(id);
     o.splice(from, 1);
     o.splice(Math.max(0, Math.min(index, o.length)), 0, id);
+    // 끌어서 놓은 자리가 그룹 안이면 그 그룹에, 밖이면 그룹에서 뺀다 (고정 탭은 늘 맨 왼쪽)
+    if (!t.pinned) { const at = o.indexOf(id), L = tabMap.get(o[at - 1]), R = tabMap.get(o[at + 1]);
+      t.group = L && R && L.group && L.group === R.group ? L.group : (t.group && ((L && L.group === t.group) || (R && R.group === t.group)) ? t.group : null); }
+    normalizeOrder(src); cleanGroups(src);
     return pushState(src);
   }
   if (src) {
@@ -864,6 +882,11 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
       click: (m) => { savePrefs({ ...loadPrefs(), claudeHidden: m.checked }); updateTray(); } },
     { label: "시작할 때 이전 탭 다시 열기", type: "checkbox", checked: restoreOn(),
       click: (m) => savePrefs({ ...loadPrefs(), restoreSession: m.checked }) },
+    { label: `메모리 절약 (${Number(loadPrefs().memorySaverMinutes) || 60}분 안 본 탭 재우기)`, submenu: [
+      { label: "켜기", type: "checkbox", checked: memSaverOn(), click: (m) => savePrefs({ ...loadPrefs(), memorySaver: m.checked }) },
+      { type: "separator" },
+      ...[30, 60, 120, 240].map((n) => ({ label: n < 60 ? `${n}분` : `${n / 60}시간`, type: "radio", checked: (Number(loadPrefs().memorySaverMinutes) || 60) === n, click: () => savePrefs({ ...loadPrefs(), memorySaverMinutes: n }) })),
+    ] },
     { label: "AI는 새 탭에서 작업 시작", type: "checkbox", checked: loadPrefs().claudeNewTab !== false,
       click: (m) => savePrefs({ ...loadPrefs(), claudeNewTab: m.checked }) },
     { label: "방문 기록", accelerator: "CmdOrCtrl+H", click: cmd("history") },
@@ -943,7 +966,7 @@ const winOfTab = (id) => { const t = tabMap.get(id); if (!t) throw new Error(id 
 driver.setTabs({
   list: () => [...tabMap.entries()].filter(([, t]) => !t.wc.isDestroyed() && wins.has(t.winId))
     .sort(([a], [b]) => Number(a.split("-")[1]) - Number(b.split("-")[1]))
-    .map(([id, t]) => ({ tab_id: id, window: wins.get(t.winId).no, title: t.wc.getTitle(), url: t.wc.getURL(), active: id === globalActive, shown: wins.get(t.winId).activeTab === id })),
+    .map(([id, t]) => ({ tab_id: id, window: wins.get(t.winId).no, title: t.sleeping ? t.sleeping.title : t.wc.getTitle(), url: t.sleeping ? t.sleeping.url : t.wc.getURL(), active: id === globalActive, shown: wins.get(t.winId).activeTab === id })),
   windowCount: () => allWins().length,
   windowNoOf: (id) => { const t = tabMap.get(id); return t && wins.get(t.winId) ? wins.get(t.winId).no : null; },
   // Claude가 연 탭·창은 사용자의 키보드 입력을 뺏지 않도록 포커스를 옮기지 않는다
@@ -956,7 +979,7 @@ driver.setTabs({
   switchTo: async (id) => { const info = winOfTab(id); activateTab(info, id, { focus: "none" }); return id; },
   close: async (id) => { closeTab(winOfTab(id), id); return id; },
   openWindow: async (url, opts = {}) => createWindow(url, { background: true, hidden: !!opts.hidden }).activeTab,
-  get: (id) => { const t = tabMap.get(id); return t && !t.wc.isDestroyed() && wins.has(t.winId) ? { wc: t.wc } : null; },
+  get: (id) => { const t = tabMap.get(id); if (t && t.sleeping) { wakeTab(id); t.lastActive = Date.now(); } return t && !t.wc.isDestroyed() && wins.has(t.winId) ? { wc: t.wc } : null; }, // 재운 탭은 AI가 쓰면 깨운다
   current: () => (tabMap.has(globalActive) ? globalActive : (currentWin() && currentWin().activeTab) || null),
   activeOfWindowNo: (no) => { const w = [...wins.values()].find((x) => x.no === no); return w ? w.activeTab : null; },
 });
@@ -1596,11 +1619,122 @@ function showContextMenu(info, wc, p, popupWin) {
   menu.popup({ window: popupWin || info.win });
 }
 
+// ---------- 탭 고정 · 탭 그룹 (크롬과 같은 동작) ----------
+const GROUP_COLORS = [["회색", "#5f6368"], ["파랑", "#1a73e8"], ["빨강", "#d93025"], ["노랑", "#f9ab00"], ["초록", "#188038"], ["분홍", "#d01884"], ["보라", "#9334e6"], ["청록", "#007b83"], ["주황", "#fa903e"]];
+// 고정 탭은 맨 왼쪽, 같은 그룹 탭은 붙어 있게 순서를 정리
+function normalizeOrder(info) {
+  const o = info.order, pinned = o.filter((id) => tabMap.get(id) && tabMap.get(id).pinned), rest = o.filter((id) => !pinned.includes(id));
+  const out = [], seen = new Set();
+  for (const id of rest) {
+    if (seen.has(id)) continue;
+    const g = tabMap.get(id) && tabMap.get(id).group;
+    if (!g) { out.push(id); seen.add(id); continue; }
+    for (const x of rest) if (!seen.has(x) && tabMap.get(x) && tabMap.get(x).group === g) { out.push(x); seen.add(x); }
+  }
+  info.order.splice(0, o.length, ...pinned, ...out);
+}
+function cleanGroups(info) {
+  if (!info.groups) return;
+  for (const g of Object.keys(info.groups)) if (!info.order.some((id) => tabMap.get(id) && tabMap.get(id).group === g)) delete info.groups[g];
+}
+function setPinned(info, id, on) {
+  const t = tabMap.get(id); if (!t) return;
+  t.pinned = on; if (on) t.group = null;
+  normalizeOrder(info); cleanGroups(info); pushState(info);
+}
+function addToGroup(info, id, gid) {
+  const t = tabMap.get(id); if (!t) return;
+  info.groups = info.groups || {};
+  if (!gid) {
+    const used = new Set(Object.values(info.groups).map((g) => g.color));
+    const color = (GROUP_COLORS.find(([, c]) => !used.has(c)) || GROUP_COLORS[Object.keys(info.groups).length % GROUP_COLORS.length])[1];
+    gid = "g" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    info.groups[gid] = { name: "", color, collapsed: false };
+    setTimeout(() => sendTo(info, "tabs:ask-group-name", gid), 150); // 새 그룹 이름 묻기
+  }
+  t.pinned = false; t.group = gid;
+  // 그룹의 마지막 탭 뒤로 옮김
+  const o = info.order; o.splice(o.indexOf(id), 1);
+  let last = -1; o.forEach((x, k) => { if (tabMap.get(x) && tabMap.get(x).group === gid) last = k; });
+  o.splice(last >= 0 ? last + 1 : o.length, 0, id);
+  normalizeOrder(info); cleanGroups(info); pushState(info);
+}
+function showGroupMenu(info, gid) {
+  const g = info.groups && info.groups[gid]; if (!g) return;
+  const ids = info.order.filter((id) => tabMap.get(id) && tabMap.get(id).group === gid);
+  Menu.buildFromTemplate([
+    { label: "그룹 이름 바꾸기...", click: () => sendTo(info, "tabs:ask-group-name", gid) },
+    { label: "색깔", submenu: GROUP_COLORS.map(([n, c]) => ({ label: n, type: "radio", checked: g.color === c, click: () => { g.color = c; pushState(info); } })) },
+    { label: g.collapsed ? "그룹 펼치기" : "그룹 접기", click: () => toggleGroup(info, gid) },
+    { type: "separator" },
+    { label: "그룹에 새 탭 추가", click: () => { const nid = createTab(info, NEWTAB, { index: info.order.indexOf(ids[ids.length - 1]) + 1, focus: "address" }); addToGroup(info, nid, gid); } },
+    { label: "그룹 해제 (탭은 그대로)", click: () => { for (const id of ids) tabMap.get(id).group = null; delete info.groups[gid]; pushState(info); } },
+    { label: "그룹을 새 창으로 이동", click: () => { const w = createWindow(null, { adoptTab: ids[0] }); w.groups = { [gid]: { ...g } }; for (const id of ids.slice(1)) moveTab(id, w, w.order.length); setTimeout(() => pushState(w), 300); } },
+    { label: `그룹 닫기 (탭 ${ids.length}개)`, click: () => { for (const id of ids) closeTab(info, id); } },
+  ]).popup({ window: info.win });
+}
+function toggleGroup(info, gid) {
+  const g = info.groups && info.groups[gid]; if (!g) return;
+  g.collapsed = !g.collapsed;
+  // 지금 보는 탭이 접히면 그룹 밖의 탭으로 옮긴다
+  if (g.collapsed && tabMap.get(info.activeTab) && tabMap.get(info.activeTab).group === gid) {
+    const other = info.order.find((id) => tabMap.get(id) && tabMap.get(id).group !== gid);
+    if (other) { activateTab(info, other); g.collapsed = true; return pushState(info); }
+    g.collapsed = false;
+  }
+  pushState(info);
+}
+ipcMain.on("tabs:group-menu", (e, gid) => { const info = winOf(e.sender); if (info) showGroupMenu(info, gid); });
+ipcMain.on("tabs:group-toggle", (e, gid) => { const info = winOf(e.sender); if (info) toggleGroup(info, gid); });
+ipcMain.on("tabs:group-rename", (e, gid, name) => { const info = winOf(e.sender); const g = info && info.groups && info.groups[gid]; if (g) { g.name = String(name || "").slice(0, 40); pushState(info); } });
+
+// ---------- 메모리 절약 (크롬의 메모리 세이버): 오래 안 본 탭을 재워 두었다가 누르면 다시 불러온다 ----------
+const memSaverOn = () => loadPrefs().memorySaver !== false;
+const MEM_IDLE_MS = () => (Number(loadPrefs().memorySaverMinutes) || 60) * 60000;
+function sleepTab(id) {
+  const t = tabMap.get(id); if (!t || t.sleeping || t.wc.isDestroyed()) return false;
+  const url = displayUrl(t.wc.getURL());
+  if (!/^https?:/i.test(url)) return false;
+  t.sleeping = { url, title: t.wc.getTitle() || url, since: Date.now() };
+  t.wc.loadURL("about:blank").catch(() => {});
+  logger.log("INFO", `메모리 절약: ${id} 재움 (${url.slice(0, 80)})`);
+  return true;
+}
+function wakeTab(id) {
+  const t = tabMap.get(id); if (!t || !t.sleeping) return;
+  const { url } = t.sleeping; t.sleeping = null;
+  if (t.wc.isDestroyed()) return;
+  const h = t.wc.navigationHistory;
+  if (h.canGoBack() && t.wc.getURL() === "about:blank") h.goBack(); else t.wc.loadURL(realUrl(url)).catch(() => {});
+}
+setInterval(() => {
+  if (!memSaverOn()) return;
+  const now = Date.now(), limit = MEM_IDLE_MS();
+  for (const info of allWins()) {
+    if (info.claudeWork) continue; // AI 작업 창은 재우지 않음
+    for (const id of info.order) {
+      const t = tabMap.get(id);
+      if (!t || t.sleeping || t.pinned || id === info.activeTab || t.wc.isDestroyed()) continue;
+      if (!t.lastActive) { t.lastActive = now; continue; }
+      if (now - t.lastActive < limit) continue;
+      if (t.wc.isCurrentlyAudible() || t.wc.isLoading() || driver.ownerOf(id) || claudeWorking.has(id)) continue; // 소리 나는 탭·AI 작업 탭은 그대로
+      if (sleepTab(id)) pushState(info);
+    }
+  }
+}, 2 * 60000);
+
 // 탭에서 마우스 오른쪽 버튼 (크롬과 같은 항목)
 function showTabMenu(info, id) {
   const t = tabMap.get(id), wc = t.wc, i = info.order.indexOf(id);
+  const groups = Object.entries(info.groups || {});
   Menu.buildFromTemplate([
     { label: "오른쪽에 새 탭", click: () => createTab(info, NEWTAB, { index: i + 1, focus: "address" }) },
+    { label: "새 그룹에 탭 추가", click: () => addToGroup(info, id, null) },
+    ...(groups.length ? [{ label: "그룹에 탭 추가", submenu: groups.filter(([g]) => g !== t.group).map(([g, v]) => ({ label: (v.name || "이름 없는 그룹") + `  (${(GROUP_COLORS.find(([, c]) => c === v.color) || ["?"])[0]})`, click: () => addToGroup(info, id, g) })) }] : []),
+    ...(t.group ? [{ label: "그룹에서 삭제", click: () => { t.group = null; normalizeOrder(info); cleanGroups(info); pushState(info); } }] : []),
+    { type: "separator" },
+    { label: t.pinned ? "고정 해제" : "고정", click: () => setPinned(info, id, !t.pinned) },
+    ...(t.sleeping ? [] : [{ label: "지금 이 탭 재우기 (메모리 절약)", enabled: id !== info.activeTab && /^https?:/i.test(wc.getURL()), click: () => { sleepTab(id); pushState(info); } }]),
     { type: "separator" },
     { label: "새로고침", click: () => wc.reload() },
     { label: "복제", click: () => createTab(info, displayUrl(wc.getURL()), { index: i + 1 }) },
