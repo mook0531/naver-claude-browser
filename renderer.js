@@ -749,7 +749,7 @@ async function selectProvider(id, { quiet } = {}) {
   const saved = ls.get("model:" + id) || (id === "anthropic" ? ls.get("model") : null);
   if (saved && models.some((m) => m.id === saved)) sel.value = saved;
   const has = await window.api.hasKey(id);
-  $("mode").value = ls.get("mode:" + id) || "web"; // 기본: API 키 없이 로그인해서 쓰기
+  $("mode").value = ls.get("mode:" + id) || (has ? "api" : "web"); // 키가 있으면 예전처럼 바로, 없으면 로그인해서 쓰기
   applyMode(has, quiet);
 }
 // 연결 방식: web = AI 웹사이트에 내 계정으로 로그인해서 (API 키 없음), api = API 키로
