@@ -731,7 +731,7 @@ let providers = [], provider = "anthropic";
 const ls = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 const pInfo = () => providers.find((p) => p.id === provider) || { id: provider, name: "Claude", keyHint: "API 키" };
 const aiName = () => pInfo().name;
-const PV_LOOK = { anthropic: ["✳", "#d97757"], openai: ["G", "#10a37f"], gemini: ["✦", "#4285f4"] };
+const PV_LOOK = { anthropic: ["✳", "#d97757"], openai: ["G", "#10a37f"], gemini: ["✦", "#4285f4"], codex: ["G", "#10a37f"], agy: ["A", "#4285f4"] };
 async function selectProvider(id, { quiet } = {}) {
   if (current) return; // 답변 받는 중에는 바꾸지 않음
   provider = id; ls.set("provider", id);
@@ -747,11 +747,13 @@ async function selectProvider(id, { quiet } = {}) {
   const sel = $("model"); sel.textContent = "";
   for (const m of models) { const o = document.createElement("option"); o.value = m.id; o.textContent = m.label; sel.append(o); }
   const saved = ls.get("model:" + id) || (id === "anthropic" ? ls.get("model") : null);
+  if (id === "codex" || id === "agy") setStatus(quiet ? "" : `${pInfo().name} 앱(내 계정 로그인)으로 대화합니다. 처음이면 로그인 안내가 나옵니다.`);
   if (saved && models.some((m) => m.id === saved)) sel.value = saved;
   syncPick();
   const has = await window.api.hasKey(id);
   // Claude는 넣어 둔 키로 바로 대화, ChatGPT·Gemini는 그 회사 웹사이트를 대화창에 띄워 내 계정으로
-  applyMode(id === "anthropic" && has ? "api" : "web", has, quiet);
+  const isApp = id === "codex" || id === "agy";
+  applyMode(isApp || (id === "anthropic" && has) ? "api" : "web", isApp || has, quiet);
 }
 // 연결 방식: web = AI 웹사이트에 내 계정으로 로그인해서 (API 키 없음), api = API 키로
 function applyMode(mode, has, quiet) {
@@ -806,8 +808,8 @@ async function buildPick() {
   const claudeModels = hasClaude ? await window.api.aiModels("anthropic") : [];
   const add = (group, items) => { const g = document.createElement("optgroup"); g.label = group; for (const [v, t] of items) { const o = document.createElement("option"); o.value = v; o.textContent = t; g.append(o); } pick.append(g); };
   add("✳ Claude", hasClaude ? claudeModels.map((m) => ["anthropic:" + m.id, "Claude " + m.label]) : [["anthropic:", "Claude (claude.ai)"]]);
-  add("G ChatGPT", [["openai:", "ChatGPT (chatgpt.com)"]]);
-  add("✦ Gemini", [["gemini:", "Gemini (gemini.google.com)"]]);
+  add("G ChatGPT", [["codex:", "ChatGPT 앱 (ChatGPT 계정 · Codex)"]]);
+  add("A Antigravity", [["agy:", "Antigravity 앱 (구글 계정)"]]);
   syncPick();
 }
 function syncPick() {
@@ -832,7 +834,7 @@ $("save-key").onclick = async () => {
   setStatus(`${aiName()} API 키를 저장했습니다.`);
   selectProvider(provider, { quiet: true }); // 키로 실제 모델 목록 다시 받기
 };
-window.api.aiProviders().then((list) => { providers = list; return selectProvider(ls.get("provider") || "anthropic", { quiet: true }); }).then(buildPick);
+window.api.aiProviders().then((list) => { providers = list; const old = { openai: "codex", gemini: "agy" }[ls.get("provider")]; return selectProvider(old || ls.get("provider") || "anthropic", { quiet: true }); }).then(buildPick);
 
 // ---------- 대화 ----------
 let history = [];        // AI에게 보내는 대화 기록 (AI를 바꿔도 이어서 보냄)
@@ -895,7 +897,13 @@ async function send(question) {
     setStatus(`완료 (${who} · ${$("model").selectedOptions[0].text.split(" ·")[0]}) · 입력 ${res.usage.input_tokens.toLocaleString()} / 출력 ${res.usage.output_tokens.toLocaleString()} 토큰`);
   } else {
     if (!current.el.textContent) current.el.remove();
-    addMsg("error", res.error);
+    const errEl = addMsg("error", res.error);
+    if (res.setup) { // 앱 설치·로그인이 필요: 버튼 하나로 안내 창 열기
+      const b = document.createElement("button"); b.className = "setup-btn"; b.textContent = `${aiName()} 앱 설치·로그인 하기`;
+      b.onclick = () => window.api.appSetup(res.setup);
+      const tip = document.createElement("div"); tip.className = "meta"; tip.textContent = "까만 창이 열리고 브라우저에서 내 계정으로 로그인합니다. 끝나면 다시 질문하세요.";
+      errEl.append(document.createElement("br"), b, tip);
+    }
     history.pop(); // 실패한 질문은 대화 기록에서 제거
     setStatus("");
   }
@@ -922,7 +930,7 @@ $("update-now").onclick = () => { $("update-text").textContent = "업데이트�
 $("update-later").onclick = () => { $("update-bar").hidden = true; };
 
 // ---------- 연결된 AI 표시 (Claude · ChatGPT · Antigravity) ----------
-const CHIP_TO_PANEL = { Claude: "anthropic", ChatGPT: "openai", Antigravity: "gemini" };
+const CHIP_TO_PANEL = { Claude: "anthropic", ChatGPT: "codex", Antigravity: "agy" };
 const AI_LOOK = { Claude: { mark: "✳", color: "#d97757" }, ChatGPT: { mark: "G", color: "#10a37f" }, Antigravity: { mark: "A", color: "#4285f4" } };
 function renderAi(list) {
   const box = $("ai-chips"); box.textContent = "";
