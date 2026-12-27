@@ -490,16 +490,16 @@ function updateTray() {
   const working = items.filter((i) => i.doing && !(i.owner && i.owner.paused));
   const paused = items.some((i) => i.owner && i.owner.paused);
   tray.setImage(working.length ? trayIcons["tray-working"] : paused ? trayIcons["tray-paused"] : trayIcons.tray);
-  tray.setToolTip("네이버 + Claude 브라우저\n" + (working.length ? "🤖 Claude 작업 중: " + working.map((i) => i.doing).join(", ") : items.length ? `Claude 작업 창 ${items.length}개 (대기 중)` : "Claude 작업 없음"));
+  tray.setToolTip("네이버 + Claude 브라우저\n" + (working.length ? "🤖 AI 작업 중: " + working.map((i) => i.doing).join(", ") : items.length ? `AI 작업 창 ${items.length}개 (대기 중)` : "AI 작업 없음"));
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: working.length ? `🤖 Claude 작업 중 (${working.length})` : "Claude 작업 없음", enabled: false },
+    { label: working.length ? `🤖 AI 작업 중 (${working.length})` : "AI 작업 없음", enabled: false },
     ...items.map((i) => ({ label: (i.w.win.isVisible() ? "👁 " : "🙈 ") + i.label + "  — 보기", click: () => showWorkWindow(i.w) })),
     { type: "separator" },
-    { label: "Claude 작업 모두 멈춤", enabled: items.some((i) => i.owner && !i.owner.paused), click: () => { for (const i of items) if (i.w.activeTab) driver.pauseTab(i.w.activeTab); pushAllSoon(); } },
+    { label: "AI 작업 모두 멈춤", enabled: items.some((i) => i.owner && !i.owner.paused), click: () => { for (const i of items) if (i.w.activeTab) driver.pauseTab(i.w.activeTab); pushAllSoon(); } },
     { label: "작업 창 모두 숨기기", enabled: items.some((i) => i.w.win.isVisible()), click: () => { for (const i of items) i.w.win.hide(); } },
     { type: "separator" },
     { label: "브라우저 창 열기", click: () => { const v = allWins().find((w) => !w.claudeWork); if (v) { v.win.show(); v.win.focus(); } else createWindow(); } },
-    { label: "Claude는 숨어서 작업", type: "checkbox", checked: hiddenOn(), click: (m) => { savePrefs({ ...loadPrefs(), claudeHidden: m.checked }); updateTray(); } },
+    { label: "AI(Claude·ChatGPT·Antigravity)는 숨어서 작업", type: "checkbox", checked: hiddenOn(), click: (m) => { savePrefs({ ...loadPrefs(), claudeHidden: m.checked }); updateTray(); } },
     { type: "separator" },
     { label: "끝내기", click: () => app.quit() },
   ]));
@@ -826,9 +826,9 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
       { label: "확장 프로그램 관리", click: cmd("extensions") },
       { label: "크롬 웹 스토어 열기", click: () => createTab(info, "https://chromewebstore.google.com/category/extensions?hl=ko") },
     ] },
-    { label: "Claude는 숨어서 작업 (트레이 아이콘)", type: "checkbox", checked: hiddenOn(),
+    { label: "AI는 브라우저 뒤에서 숨어서 작업 (트레이 아이콘)", type: "checkbox", checked: hiddenOn(),
       click: (m) => { savePrefs({ ...loadPrefs(), claudeHidden: m.checked }); updateTray(); } },
-    { label: "Claude는 새 탭에서 작업 시작", type: "checkbox", checked: loadPrefs().claudeNewTab !== false,
+    { label: "AI는 새 탭에서 작업 시작", type: "checkbox", checked: loadPrefs().claudeNewTab !== false,
       click: (m) => savePrefs({ ...loadPrefs(), claudeNewTab: m.checked }) },
     { label: "방문 기록", accelerator: "CmdOrCtrl+H", click: cmd("history") },
     { label: "다운로드", accelerator: "CmdOrCtrl+J", click: cmd("downloads") },
