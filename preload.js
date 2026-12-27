@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld("api", {
   ask: (requestId, messages, model, provider) => ipcRenderer.invoke("claude:ask", { requestId, messages, model, provider }),
   aiProviders: () => ipcRenderer.invoke("ai:providers"),
   aiModels: (provider) => ipcRenderer.invoke("ai:models", provider),
+  onSideGoogle: (cb) => ipcRenderer.on("side:google", (_e, p) => cb(p)),
   sideOpen: (provider) => ipcRenderer.send("side:open", provider),
   sideBounds: (b) => ipcRenderer.send("side:bounds", b),
   sideReload: () => ipcRenderer.send("side:reload"),

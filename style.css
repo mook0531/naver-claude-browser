@@ -224,3 +224,7 @@ body.html-full #tabbar, body.html-full #toolbar, body.html-full #bookmarks, body
 #web-bar #web-insert { border-color: var(--ai-accent, #d97757); color: #202124; }
 #web-slot { flex: 1; min-height: 0; }
 #web-slot[hidden], #chat[hidden], #composer[hidden], #model[hidden] { display: none; }
+
+#side-help { position: relative; margin: 6px 10px; padding: 8px 28px 8px 10px; background: #fef7e0; border: 1px solid #f9ab00; border-radius: 8px; font: 12.5px/1.5 system-ui, sans-serif; color: #3c4043; white-space: pre-line; }
+#side-help[hidden] { display: none; }
+#side-help-x { position: absolute; right: 4px; top: 2px; border: 0; background: none; font-size: 16px; cursor: pointer; color: #5f6368; }

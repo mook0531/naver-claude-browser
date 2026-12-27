@@ -256,6 +256,18 @@ function closeIfEmptyTab(wc) {
 function installShoppingRoute() {
   const urls = ["*://shopping.naver.com/*", "*://*.shopping.naver.com/*", "*://smartstore.naver.com/*", "*://*.smartstore.naver.com/*", "*://brand.naver.com/*", "*://*.brand.naver.com/*", "*://accounts.google.com/*"];
   session.defaultSession.webRequest.onBeforeRequest({ urls }, (details, callback) => {
+    // 대화창의 AI 화면(또는 거기서 연 로그인 창)에서 구글 로그인: 크롬으로 보내 봐야 크롬에만 로그인되므로, 대신 이메일 로그인 방법을 안내
+    if (details.resourceType === "mainFrame" && isGoogleLogin(details.url) && details.webContents && sideWcInfo(details.webContents)) {
+      const { info, popup } = sideWcInfo(details.webContents);
+      sideGoogleHelp(info);
+      if (popup) setTimeout(() => { try { popup.close(); } catch {} }, 0);
+      else setTimeout(() => { // 막힌 화면 대신 원래 로그인 화면으로 되돌림
+        const wc = details.webContents;
+        if (wc.isDestroyed() || !/accounts\.google\.com/i.test(wc.getURL())) return;
+        if (info.side && SIDE_SITES[info.side.provider]) wc.loadURL(SIDE_SITES[info.side.provider]).catch(() => {});
+      }, 300);
+      return callback({ cancel: true });
+    }
     if (details.resourceType === "mainFrame" && ((shopInChrome() && isShoppingUrl(details.url)) || isGoogleLogin(details.url))) {
       openShoppingInChrome(details.url, details.webContents);
       closeIfEmptyTab(details.webContents);
@@ -514,6 +526,18 @@ function layout(info) {
 
 // ---------- 대화창에서 AI 웹사이트 바로 쓰기 (API 키 없이, 각자 계정으로 로그인) ----------
 // 대화창 자리에 claude.ai / chatgpt.com / gemini.google.com 을 띄운다. 일반 탭이 아니라서 Claude(MCP)·확장 프로그램이 읽지 못한다.
+// 대화창 AI 화면의 webContents(또는 거기서 연 팝업)이면 그 창 정보
+const sidePopups = new Map(); // popup webContents -> info
+function sideWcInfo(wc) {
+  for (const info of wins.values()) if (info.side && info.side.view.webContents === wc) return { info, popup: null };
+  if (sidePopups.has(wc)) { const info = sidePopups.get(wc); const w = BrowserWindow.fromWebContents(wc); return { info, popup: w }; }
+  return null;
+}
+function sideGoogleHelp(info) {
+  if (!info || info.win.isDestroyed()) return;
+  logger.log("INFO", "대화창 AI 화면에서 구글 로그인 시도 → 이메일 로그인 안내");
+  sendTo(info, "side:google", info.side && info.side.provider);
+}
 const SIDE_SITES = { anthropic: "https://claude.ai/new", openai: "https://chatgpt.com/", gemini: "https://gemini.google.com/app" };
 function sideOf(info, create) {
   if (!info.side && create) {
@@ -524,10 +548,12 @@ function sideOf(info, create) {
     const wc = view.webContents;
     // 대화 안의 링크는 이 브라우저의 새 탭으로 (로그인 창 같은 팝업은 작은 창으로 허용)
     wc.setWindowOpenHandler((d) => {
+      if (isGoogleLogin(d.url)) { sideGoogleHelp(info); return { action: "deny" }; }
       if (d.disposition === "new-window" && d.features) return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: { contextIsolation: true, sandbox: true } } };
       if (/^https?:/i.test(d.url)) createTab(info, d.url, { activate: true });
       return { action: "deny" };
     });
+    wc.on("did-create-window", (w) => { sidePopups.set(w.webContents, info); w.on("closed", () => sidePopups.delete(w.webContents)); });
     wc.on("context-menu", (_e, p) => {
       const items = [];
       if (p.isEditable) items.push({ role: "undo", label: "실행 취소" }, { type: "separator" }, { role: "cut", label: "잘라내기" }, { role: "copy", label: "복사" }, { role: "paste", label: "붙여넣기" }, { role: "selectAll", label: "모두 선택" });

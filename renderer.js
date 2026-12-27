@@ -756,7 +756,7 @@ async function selectProvider(id, { quiet } = {}) {
 function applyMode(has, quiet) {
   const web = $("mode").value === "web";
   document.body.classList.toggle("panel-web", web);
-  $("web-bar").hidden = !web; $("web-slot").hidden = !web;
+  $("web-bar").hidden = !web; $("web-slot").hidden = !web; $("side-help").hidden = true;
   $("chat").hidden = web; $("composer").hidden = web; $("model").hidden = web; $("settings").hidden = web; $("clear").hidden = web;
   $("key-box").hidden = web || has;
   window.api.sideOpen(web ? provider : null);
@@ -777,6 +777,17 @@ new ResizeObserver(reportSide).observe($("web-slot"));
 new ResizeObserver(reportSide).observe(document.body);
 new MutationObserver(reportSide).observe(document.body, { attributes: true, attributeFilter: ["class"] });
 window.addEventListener("resize", reportSide);
+// 구글 로그인은 구글이 이 브라우저에서 막아서, 대화창 안에서는 이메일로 로그인해야 한다
+const GOOGLE_HELP = {
+  anthropic: "구글 로그인은 이 브라우저에서 막혀 있습니다.\n① 'Google로 계속하기' 대신 아래 칸에 구글 계정과 같은 이메일(…@gmail.com)을 입력하고 '이메일로 계속하기'\n② 메일로 온 인증 코드(숫자)를 입력하세요.\n※ 메일 속 링크를 누르면 크롬에서 로그인되니, 꼭 코드를 입력하세요.",
+  openai: "구글 로그인은 이 브라우저에서 막혀 있습니다.\n① 'Google로 계속하기' 대신 구글 계정과 같은 이메일(…@gmail.com)을 입력하고 '계속'\n② 비밀번호 또는 메일로 온 인증 코드를 입력하세요.\n※ 비밀번호를 만든 적이 없어 안 되면, 이미 연결된 ChatGPT 앱이나 '크롬에서 열기'로 쓰세요.",
+  gemini: "Gemini는 구글 계정으로만 로그인할 수 있는데, 구글이 이 브라우저에서의 로그인을 막고 있습니다.\n위의 '크롬에서 열기'를 눌러 크롬에서 쓰시거나, Claude·ChatGPT를 고르세요.",
+};
+window.api.onSideGoogle((p) => {
+  $("side-help-text").textContent = GOOGLE_HELP[p || provider] || GOOGLE_HELP.anthropic;
+  $("side-help").hidden = false; reportSide();
+});
+$("side-help-x").onclick = () => { $("side-help").hidden = true; reportSide(); };
 $("web-reload").onclick = () => window.api.sideReload();
 $("web-chrome").onclick = () => window.api.sideChrome(provider);
 $("web-insert").onclick = async () => {
