@@ -154,7 +154,7 @@ const PAGE_HELPER = `(() => {
     while (w && w !== window) { const f = w.frameElement; if (!f) break; const r = f.getBoundingClientRect(); x += r.left + f.clientLeft; y += r.top + f.clientTop; w = w.parent; }
     return { x, y }; };
   const rectOf = (el) => { const r = el.getBoundingClientRect(), o = frameOffset(el); return { x: r.left + o.x, y: r.top + o.y, w: r.width, h: r.height }; };
-  const visible = (el) => { const s = el.ownerDocument.defaultView.getComputedStyle(el);
+  const visible = (el) => { if (el.id === "__ai_pointer__") return false; const s = el.ownerDocument.defaultView.getComputedStyle(el);
     if (s.visibility === "hidden" || s.display === "none" || Number(s.opacity) === 0) return false;
     const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const inView = (el) => { const r = rectOf(el); return r.y + r.h > 0 && r.x + r.w > 0 && r.y < innerHeight && r.x < innerWidth; };
@@ -420,35 +420,87 @@ const MOD_BITS = { alt: 1, control: 2, meta: 4, shift: 8 };
 
 // AI 마우스 포인터 표시: AI가 누르거나 입력하는 곳까지 화면에서 포인터가 움직이고, 누를 때 동그라미가 퍼진다.
 // 화면 표시용일 뿐이고(클릭이 통과하는 투명 그림) 실제 동작은 그대로다. 몇 초 뒤 사라진다.
-const POINTER_JS = (x, y, fx, label) => `(() => {
-  const ID = "__ai_pointer__", d = document;
-  let p = d.getElementById(ID);
-  if (!p) {
-    p = d.createElement("div"); p.id = ID;
-    p.setAttribute("aria-hidden", "true");
-    p.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;transition:transform .45s cubic-bezier(.3,.7,.2,1),opacity .3s;opacity:0;transform:translate(" + (innerWidth / 2) + "px," + (innerHeight / 2) + "px)";
-    p.innerHTML = '<svg width="26" height="30" viewBox="0 0 26 30" style="position:absolute;left:-3px;top:-2px;filter:drop-shadow(0 2px 3px rgba(0,0,0,.45))"><path d="M3 2 L3 24 L9 18.5 L13 27.5 L17 25.7 L13 17 L21 17 Z" fill="#03c75a" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg><span style="position:absolute;left:20px;top:22px;background:#03c75a;color:#fff;font:600 11px system-ui,sans-serif;padding:2px 6px;border-radius:9px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.3)"></span>';
-    (d.body || d.documentElement).appendChild(p);
-  }
-  p.querySelector("span").textContent = ${JSON.stringify(label)};
-  p.style.opacity = "1";
-  setTimeout(() => { p.style.transform = "translate(${x}px,${y}px)"; }, 20);
-  clearTimeout(p._hide); p._hide = setTimeout(() => { p.style.opacity = "0"; }, 5000);
-  if (${fx ? "true" : "false"}) setTimeout(() => {
+// AI 마우스 포인터 표시: 사람이 마우스를 움직이듯 곡선으로 부드럽게 이동하고(살짝 지나쳤다 돌아옴),
+// 누를 때 동그라미가 퍼지고, 읽거나 기다리는 동안엔 화면을 훑듯 천천히 움직인다.
+// 화면 표시용 그림일 뿐(클릭이 통과함)이고 실제 클릭·입력 방식은 바꾸지 않는다. 작업이 멈추면 몇 초 뒤 사라진다.
+const POINTER_LIB = `(() => {
+  if (window.__aiPtr) return window.__aiPtr;
+  const d = document, ID = "__ai_pointer__";
+  const st = { x: innerWidth * 0.6, y: innerHeight * 0.45, anim: 0, wander: 0, hide: 0, el: null };
+  const make = () => {
+    if (st.el && st.el.isConnected) return st.el;
+    const p = d.createElement("div"); p.id = ID; p.setAttribute("aria-hidden", "true");
+    p.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;transition:opacity .3s;opacity:0;will-change:transform";
+    const root = p.attachShadow({ mode: "closed" }); st.root = root;
+    root.innerHTML = '<svg width="26" height="30" viewBox="0 0 26 30" style="position:absolute;left:-3px;top:-2px;filter:drop-shadow(0 2px 3px rgba(0,0,0,.45));transition:transform .12s"><path d="M3 2 L3 24 L9 18.5 L13 27.5 L17 25.7 L13 17 L21 17 Z" fill="#03c75a" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg><span style="position:absolute;left:20px;top:24px;background:#03c75a;color:#fff;font:600 11px system-ui,sans-serif;padding:3px 8px;border-radius:10px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.3);max-width:320px;overflow:hidden;text-overflow:ellipsis"></span>';
+    (d.body || d.documentElement).appendChild(p); st.el = p; place(); return p;
+  };
+  const place = () => { if (st.el) st.el.style.transform = "translate(" + st.x.toFixed(1) + "px," + st.y.toFixed(1) + "px)"; };
+  const frame = (fn) => (d.hidden ? setTimeout(fn, 16) : requestAnimationFrame(fn));
+  const show = (label) => {
+    const p = make(); st.root.querySelector("span").textContent = label || ""; p.style.opacity = "1";
+    clearTimeout(st.hide); st.hide = setTimeout(() => { p.style.opacity = "0"; stopWander(); }, 6000);
+  };
+  // 사람 손처럼: 바깥으로 휘는 곡선, 처음엔 빠르고 끝에서 느려지며 살짝 지나쳤다가 돌아온다
+  const moveTo = (tx, ty, ms) => new Promise((done) => {
+    const id = ++st.anim, sx = st.x, sy = st.y, dx = tx - sx, dy = ty - sy, dist = Math.hypot(dx, dy);
+    if (dist < 2) { st.x = tx; st.y = ty; place(); return done(); }
+    const dur = ms || Math.min(900, 260 + dist * 0.9);
+    const bend = (Math.random() < 0.5 ? -1 : 1) * Math.min(120, dist * (0.12 + Math.random() * 0.14));
+    const cx = sx + dx * 0.45 - (dy / dist) * bend, cy = sy + dy * 0.45 + (dx / dist) * bend;
+    const over = Math.min(14, dist * 0.04), ox = tx + (dx / dist) * over, oy = ty + (dy / dist) * over;
+    const t0 = performance.now();
+    const step = () => {
+      if (id !== st.anim) return done();
+      let t = Math.min(1, (performance.now() - t0) / dur);
+      if (t < 0.85) { const u = t / 0.85, e = 1 - Math.pow(1 - u, 3), m = 1 - e;
+        st.x = m * m * sx + 2 * m * e * cx + e * e * ox; st.y = m * m * sy + 2 * m * e * cy + e * e * oy;
+      } else { const u = (t - 0.85) / 0.15, e = u * u * (3 - 2 * u); st.x = ox + (tx - ox) * e; st.y = oy + (ty - oy) * e; }
+      st.x += (Math.random() - 0.5) * 0.6 * (1 - t); st.y += (Math.random() - 0.5) * 0.6 * (1 - t); // 손떨림 아주 조금
+      place();
+      if (t < 1) frame(step); else { st.x = tx; st.y = ty; place(); done(); }
+    };
+    frame(step);
+  });
+  const press = () => {
+    const svg = st.root && st.root.querySelector("svg"); if (svg) { svg.style.transform = "scale(.82)"; setTimeout(() => (svg.style.transform = ""), 140); }
     const r = d.createElement("div");
-    r.style.cssText = "position:fixed;left:${x - 18}px;top:${y - 18}px;width:36px;height:36px;border-radius:50%;border:3px solid #03c75a;background:rgba(3,199,90,.18);z-index:2147483647;pointer-events:none;transform:scale(.3);opacity:1;transition:transform .45s ease-out,opacity .45s ease-out";
+    r.style.cssText = "position:fixed;left:" + (st.x - 18) + "px;top:" + (st.y - 18) + "px;width:36px;height:36px;border-radius:50%;border:3px solid #03c75a;background:rgba(3,199,90,.18);z-index:2147483647;pointer-events:none;transform:scale(.3);opacity:1;transition:transform .45s ease-out,opacity .45s ease-out";
     (d.body || d.documentElement).appendChild(r);
     setTimeout(() => { r.style.transform = "scale(1.4)"; r.style.opacity = "0"; }, 20);
     setTimeout(() => r.remove(), 600);
-  }, 470);
+  };
+  // 읽거나 기다리는 동안: 글을 훑듯 화면 여기저기로 천천히
+  const stopWander = () => { clearTimeout(st.wander); st.wander = 0; st.wgen = (st.wgen || 0) + 1; };
+  const wander = (ms) => {
+    stopWander();
+    const until = Date.now() + (ms || 4000), gen = st.wgen;
+    const hop = () => {
+      if (gen !== st.wgen) return;
+      if (Date.now() > until) return stopWander();
+      const w = innerWidth, h = innerHeight;
+      const nx = Math.max(40, Math.min(w - 60, st.x + (Math.random() - 0.35) * w * 0.35));
+      const ny = Math.max(60, Math.min(h - 60, st.y + (Math.random() - 0.4) * h * 0.25));
+      moveTo(nx, ny, 700 + Math.random() * 500).then(() => { if (gen === st.wgen) st.wander = setTimeout(hop, 250 + Math.random() * 500); });
+    };
+    hop();
+  };
+  return (window.__aiPtr = { show, moveTo, press, wander, stopWander, get pos() { return { x: st.x, y: st.y }; } });
 })()`;
+const pointerRun = (c, body) => c.executeJavaScriptInIsolatedWorld(1001, [{ code: `(async () => { const P = ${POINTER_LIB}; ${body} })()` }]);
+function pointerLabel() {
+  const sid = ctx() && ctx().sid, w = whoOf(sid), doing = nowDoing.get(sid);
+  return "🤖 " + (w.no ? `${w.client} ${w.no}` : w.client) + (doing ? " · " + doing : "");
+}
 async function showPointer(c, x, y, fx) {
   try {
-    const sid = ctx() && ctx().sid, w = whoOf(sid), doing = nowDoing.get(sid);
-    const who = w.no ? `${w.client} ${w.no}` : w.client;
-    await c.executeJavaScriptInIsolatedWorld(1001, [{ code: POINTER_JS(Math.round(x), Math.round(y), fx, "🤖 " + who + (doing ? " · " + doing : "")) }]);
-    await sleep(fx ? 480 : 450); // 포인터가 움직이는 모습이 보이도록 잠깐 기다렸다가 누른다
-  } catch {}
+    await pointerRun(c, `P.stopWander(); P.show(${JSON.stringify(pointerLabel())}); await P.moveTo(${Math.round(x)}, ${Math.round(y)}); ${fx ? "P.press();" : ""}`);
+    await sleep(fx ? 120 : 60);
+  } catch (e) { if (process.env.PTR_DEBUG) console.error("pointer", e); }
+}
+// 읽기·찾기·기다리기·스크롤 동안 포인터가 화면을 훑는다 (기다리지 않음)
+function pointerLook(ms = 4000) {
+  try { const c = ready(); pointerRun(c, `P.show(${JSON.stringify(pointerLabel())}); P.wander(${ms});`).catch(() => {}); } catch {}
 }
 
 async function click({ ref, x, y, button = "left", clickCount = 1 }) {
@@ -531,6 +583,7 @@ async function pressKey(text, repeat = 1) {
 async function scroll(direction = "down", amount = 3, x, y) {
   const vp = await call("__cb.viewport()");
   x = x ?? Math.round(vp.w / 2); y = y ?? Math.round(vp.h / 2);
+  await showPointer(ready(), x, y, false);
   const px = Math.min(Math.max(amount, 1), 10) * 120;
   const [dx, dy] = { up: [0, -px], down: [0, px], left: [-px, 0], right: [px, 0] }[direction] || [0, px];
   await call(`__cb.scroll(${x}, ${y}, ${dx}, ${dy})`);
@@ -648,7 +701,7 @@ async function screenshot(region) {
 async function pauseAwareSleep(ms) { const end = Date.now() + ms; while (Date.now() < end) { ready(); await sleep(Math.min(100, end - Date.now())); } ready(); }
 
 module.exports = {
-  setSessionClient, aiStatus, whoOf, setDoing, pauseAwareSleep, waitFor, setOnSessionChange, ownerOf, pauseTab, resumeTab, isPaused, takeResumedNote, PAUSED_MSG,
+  setSessionClient, aiStatus, whoOf, setDoing, pointerLook, pauseAwareSleep, waitFor, setOnSessionChange, ownerOf, pauseTab, resumeTab, isPaused, takeResumedNote, PAUSED_MSG,
   setStartPolicy: (fn) => { startInNewTab = fn; },
   setHiddenPolicy: (fn) => { hiddenMode = fn; },
   setOnNeedUser: (fn) => { needUser = fn; },

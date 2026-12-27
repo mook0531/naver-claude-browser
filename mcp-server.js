@@ -104,6 +104,7 @@ function buildServer(onActivity, sid) {
         const say = speak(name, args);
         b.setDoing(sid, say);
         onActivity(label(args), tabId, { sid, say, who: b.whoOf(sid) });
+        if (/^(get_page_text|read_page|find|wait_for|screenshot)$/.test(name)) b.pointerLook(name === "wait_for" ? 8000 : 3500);
         try {
           const note = b.takeResumedNote(sid);
           const out = await fn(args);
