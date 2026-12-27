@@ -859,9 +859,10 @@ function syncPick() {
 $("ai-pick").onchange = async () => {
   const [p, m] = $("ai-pick").value.split(":");
   if (m) ls.set("model:" + p, m);
-  if (!current) { history = []; $("chat").innerHTML = ""; } // 다른 AI·버전을 고르면 새 대화 ('새 대화' 버튼 대신)
+  // 다른 AI·버전을 골라도 지난 대화는 그대로 남긴다 (구분선만 넣음)
   await selectProvider(p);
   if (m && [...$("model").options].some((o) => o.value === m)) { $("model").value = m; syncPick(); }
+  if ($("chat").children.length) logMsg("switch", `${$("ai-pick").selectedOptions[0].textContent}(으)로 바꿨어요`);
 };
 $("settings").onclick = () => { $("key-box").hidden = !$("key-box").hidden; };
 $("get-key").onclick = () => window.api.aiOpenKeyPage(provider);
@@ -877,6 +878,45 @@ window.api.aiProviders().then((list) => { providers = list; const old = { openai
 
 // ---------- 대화 ----------
 let history = [];        // AI에게 보내는 대화 기록 (AI를 바꿔도 이어서 보냄)
+// 대화 기록 저장: 창을 닫거나 AI를 바꿔도 남는다 (이 PC에만, 최근 200개)
+const CHAT_KEY = "chatLog:v1";
+let chatLog = [];
+function saveChat() {
+  try {
+    chatLog = chatLog.slice(-200);
+    let h = history.slice(-40), json = JSON.stringify({ log: chatLog, history: h });
+    while (json.length > 3e6 && h.length > 2) { h = h.slice(2); json = JSON.stringify({ log: chatLog, history: h }); } // 페이지 첨부가 크면 오래된 것부터 뺌
+    localStorage.setItem(CHAT_KEY, json);
+  } catch {}
+}
+function logMsg(cls, text, meta, ai) {
+  const el = cls === "switch" ? addSwitch(text) : addMsg(cls, text, meta);
+  if (ai) el.dataset.ai = ai;
+  chatLog.push({ cls, text, meta: meta || "", ai: ai || "", t: Date.now() });
+  saveChat();
+  return el;
+}
+function addSwitch(text) {
+  const el = document.createElement("div"); el.className = "msg switch"; el.textContent = text;
+  $("chat").appendChild(el); $("chat").scrollTop = $("chat").scrollHeight; return el;
+}
+function restoreChat() {
+  try {
+    const d = JSON.parse(localStorage.getItem(CHAT_KEY) || "null"); if (!d) return;
+    chatLog = d.log || []; history = d.history || [];
+    for (const m of chatLog) { const el = m.cls === "switch" ? addSwitch(m.text) : addMsg(m.cls, m.text, m.meta || undefined); if (m.ai) el.dataset.ai = m.ai; }
+    if (chatLog.length) $("chat").scrollTop = $("chat").scrollHeight;
+  } catch {}
+}
+function clearChat() {
+  if (current) return;
+  history = []; chatLog = []; $("chat").innerHTML = ""; saveChat(); setStatus("대화 기록을 지웠습니다.");
+}
+$("chat").addEventListener("contextmenu", (ev) => {
+  if (ev.target.closest("a") || window.getSelection().toString()) return; // 링크·선택 글자는 기본 메뉴
+  ev.preventDefault();
+  if (chatLog.length && confirm("대화 기록을 모두 지울까요?\n(지우면 AI도 앞의 대화를 잊습니다)")) clearChat();
+});
 let current = null;      // { requestId, el }
 
 function addMsg(cls, text, meta) {
@@ -948,7 +988,7 @@ async function send(question) {
     }
   }
 
-  addMsg("user", question, meta);
+  logMsg("user", question, meta);
   history.push({ role: "user", content });
   $("question").value = "";
 
@@ -963,6 +1003,7 @@ async function send(question) {
   if (res.ok) {
     setRich(current.el, res.text);
     history.push({ role: "assistant", content: res.text });
+    chatLog.push({ cls: "assistant", text: res.text, meta: "", ai: who, t: Date.now() }); saveChat();
     setStatus(`완료 (${who} · ${$("model").selectedOptions[0].text.split(" ·")[0]}) · 입력 ${res.usage.input_tokens.toLocaleString()} / 출력 ${res.usage.output_tokens.toLocaleString()} 토큰`);
   } else {
     if (!current.el._raw) current.el.remove();
@@ -974,6 +1015,7 @@ async function send(question) {
       errEl.append(document.createElement("br"), b, tip);
     }
     history.pop(); // 실패한 질문은 대화 기록에서 제거
+    saveChat();
     setStatus("");
   }
   current = null;
@@ -984,7 +1026,8 @@ $("send").onclick = () => send($("question").value);
 onEnterAfterIme($("question"), () => send($("question").value), true);
 document.querySelectorAll("#quick button").forEach((b) => (b.onclick = () => send(b.dataset.q)));
 $("stop").onclick = () => current && window.api.abort(current.requestId);
-$("clear").onclick = () => { if (current) return; history = []; $("chat").innerHTML = ""; setStatus("새 대화를 시작합니다."); };
+$("clear").onclick = clearChat;
+restoreChat();
 
 // ---------- 자동 업데이트 알림 ----------
 function showUpdate(r) {

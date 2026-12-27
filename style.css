@@ -251,3 +251,6 @@ body.html-full #tabbar, body.html-full #toolbar, body.html-full #bookmarks, body
 .aw-line.past::before { content: "✓"; font-size: 11px; top: 1px; animation: none; color: #03a14b; }
 .msg.ai-work.done { background: #fafafa; border-color: #e6e6e6; border-left-color: #bbb; }
 .msg.ai-work.done .aw-state { color: #888; font-weight: 500; }
+
+.msg.switch { align-self: center; background: none; border: 0; color: #999; font-size: 11px; padding: 2px 10px; white-space: nowrap; }
+.msg.switch::before, .msg.switch::after { content: "──"; margin: 0 6px; color: #ddd; }
