@@ -415,11 +415,45 @@ function cdpKey(name) {
 }
 const MOD_BITS = { alt: 1, control: 2, meta: 4, shift: 8 };
 
+// AI 마우스 포인터 표시: AI가 누르거나 입력하는 곳까지 화면에서 포인터가 움직이고, 누를 때 동그라미가 퍼진다.
+// 화면 표시용일 뿐이고(클릭이 통과하는 투명 그림) 실제 동작은 그대로다. 몇 초 뒤 사라진다.
+const POINTER_JS = (x, y, fx, label) => `(() => {
+  const ID = "__ai_pointer__", d = document;
+  let p = d.getElementById(ID);
+  if (!p) {
+    p = d.createElement("div"); p.id = ID;
+    p.setAttribute("aria-hidden", "true");
+    p.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none;transition:transform .45s cubic-bezier(.3,.7,.2,1),opacity .3s;opacity:0;transform:translate(" + (innerWidth / 2) + "px," + (innerHeight / 2) + "px)";
+    p.innerHTML = '<svg width="26" height="30" viewBox="0 0 26 30" style="position:absolute;left:-3px;top:-2px;filter:drop-shadow(0 2px 3px rgba(0,0,0,.45))"><path d="M3 2 L3 24 L9 18.5 L13 27.5 L17 25.7 L13 17 L21 17 Z" fill="#03c75a" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg><span style="position:absolute;left:20px;top:22px;background:#03c75a;color:#fff;font:600 11px system-ui,sans-serif;padding:2px 6px;border-radius:9px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.3)"></span>';
+    (d.body || d.documentElement).appendChild(p);
+  }
+  p.querySelector("span").textContent = ${JSON.stringify(label)};
+  p.style.opacity = "1";
+  setTimeout(() => { p.style.transform = "translate(${x}px,${y}px)"; }, 20);
+  clearTimeout(p._hide); p._hide = setTimeout(() => { p.style.opacity = "0"; }, 5000);
+  if (${fx ? "true" : "false"}) setTimeout(() => {
+    const r = d.createElement("div");
+    r.style.cssText = "position:fixed;left:${x - 18}px;top:${y - 18}px;width:36px;height:36px;border-radius:50%;border:3px solid #03c75a;background:rgba(3,199,90,.18);z-index:2147483647;pointer-events:none;transform:scale(.3);opacity:1;transition:transform .45s ease-out,opacity .45s ease-out";
+    (d.body || d.documentElement).appendChild(r);
+    setTimeout(() => { r.style.transform = "scale(1.4)"; r.style.opacity = "0"; }, 20);
+    setTimeout(() => r.remove(), 600);
+  }, 470);
+})()`;
+async function showPointer(c, x, y, fx) {
+  try {
+    const sid = ctx() && ctx().sid, v = sid && sessions.get(sid);
+    const who = v ? `${v.client} ${v.no}` : "AI";
+    await c.executeJavaScriptInIsolatedWorld(1001, [{ code: POINTER_JS(Math.round(x), Math.round(y), fx, "🤖 " + who) }]);
+    await sleep(fx ? 480 : 450); // 포인터가 움직이는 모습이 보이도록 잠깐 기다렸다가 누른다
+  } catch {}
+}
+
 async function click({ ref, x, y, button = "left", clickCount = 1 }) {
   const c = ready();
   if (ref) ({ x, y } = await call(`__cb.center(${JSON.stringify(ref)})`));
   if (typeof x !== "number" || typeof y !== "number") throw new Error("ref 또는 x,y 좌표가 필요합니다.");
   await guard("버튼 누르기", await call(`__cb.infoAt(${x}, ${y})`));
+  await showPointer(c, x, y, true);
   const d = await cdp(c);
   if (d) {
     await d.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
@@ -439,7 +473,10 @@ async function click({ ref, x, y, button = "left", clickCount = 1 }) {
 }
 
 async function typeText(text, ref) {
-  if (ref) await call(`__cb.focus(${JSON.stringify(ref)})`);
+  if (ref) {
+    try { const pt = await call(`__cb.center(${JSON.stringify(ref)})`); if (pt && typeof pt.x === "number") await showPointer(ready(), pt.x, pt.y, true); } catch {}
+    await call(`__cb.focus(${JSON.stringify(ref)})`);
+  }
   const f = await call("__cb.focused()");
   if (f && f.password) needUser(curId(), "🔑 비밀번호 입력은 직접 해 주세요.");
   if (f && f.password) throw new Error("비밀번호 입력란에는 입력할 수 없습니다. 로그인은 사용자가 직접 해 주세요.");

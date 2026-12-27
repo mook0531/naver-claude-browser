@@ -232,3 +232,6 @@ body.html-full #tabbar, body.html-full #toolbar, body.html-full #bookmarks, body
 #ai-pick { flex: 1; font: 600 13px system-ui, sans-serif; padding: 5px 8px; border: 1px solid var(--ai-accent, #d97757); border-radius: 8px; background: #fff; }
 
 .setup-btn { margin-top: 6px; padding: 5px 10px; border: 0; border-radius: 6px; background: var(--ai-accent, #d97757); color: #fff; font: 600 12px system-ui, sans-serif; cursor: pointer; }
+
+.msg a.chat-link { color: #0b57d0; text-decoration: underline; cursor: pointer; word-break: break-all; }
+.msg a.chat-link:hover { color: #03c75a; }

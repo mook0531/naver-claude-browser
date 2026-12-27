@@ -843,18 +843,48 @@ let current = null;      // { requestId, el }
 function addMsg(cls, text, meta) {
   const el = document.createElement("div");
   el.className = "msg " + cls;
-  el.textContent = text;
+  if (cls === "assistant") setRich(el, text); else el.textContent = text;
   if (meta) { const m = document.createElement("div"); m.className = "meta"; m.textContent = meta; el.appendChild(m); }
   $("chat").appendChild(el);
   $("chat").scrollTop = $("chat").scrollHeight;
   return el;
 }
+// 답변 속 링크(https://..., [글자](주소))를 눌러서 이 브라우저 새 탭으로 열기
+const LINK_RE = /\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]+)\)|<?(https?:\/\/[^\s<>"'\]]+)>?/g;
+function setRich(el, text) {
+  el._raw = text;
+  const frag = document.createDocumentFragment();
+  let last = 0, m;
+  LINK_RE.lastIndex = 0;
+  while ((m = LINK_RE.exec(text))) {
+    let url = m[2] || m[3], label = m[1];
+    let tail = "";
+    if (!m[2]) { // 문장 끝 쉼표·마침표·닫는 괄호는 링크에서 뺀다 (주소 안에 짝이 맞는 괄호는 둔다)
+      for (;;) { const c = url.slice(-1); if (!c) break;
+        if (/[.,;:!?\]}'"’”。、]/.test(c) || (c === ")" && (url.match(/\(/g) || []).length < (url.match(/\)/g) || []).length)) { tail = c + tail; url = url.slice(0, -1); } else break; } }
+    frag.append(text.slice(last, m.index));
+    const a = document.createElement("a");
+    a.href = url; a.textContent = label || url; a.title = url + "\n누르면 새 탭에서 열기 (Shift: 새 창)"; a.className = "chat-link";
+    frag.append(a);
+    if (tail) frag.append(tail);
+    last = m.index + m[0].length;
+  }
+  frag.append(text.slice(last));
+  const meta = el.querySelector(":scope > .meta");
+  el.textContent = ""; el.append(frag); if (meta) el.append(meta);
+}
+$("chat").addEventListener("click", (ev) => {
+  const a = ev.target.closest("a.chat-link"); if (!a) return;
+  ev.preventDefault();
+  bmApi.open(a.href, ev.shiftKey ? "newwindow" : ev.ctrlKey || ev.metaKey ? "background" : "newtab");
+});
+$("chat").addEventListener("auxclick", (ev) => { const a = ev.target.closest("a.chat-link"); if (a && ev.button === 1) { ev.preventDefault(); bmApi.open(a.href, "background"); } });
 function setStatus(t) { $("status").textContent = t; }
 function busy(on) { $("send").disabled = on; $("stop").hidden = !on; }
 
 window.api.onDelta(({ requestId, text }) => {
   if (current && current.requestId === requestId) {
-    current.el.textContent += text;
+    setRich(current.el, (current.el._raw || "") + text);
     $("chat").scrollTop = $("chat").scrollHeight;
   }
 });
@@ -892,11 +922,11 @@ async function send(question) {
 
   const res = await window.api.ask(requestId, history, $("model").value, provider);
   if (res.ok) {
-    current.el.textContent = res.text;
+    setRich(current.el, res.text);
     history.push({ role: "assistant", content: res.text });
     setStatus(`완료 (${who} · ${$("model").selectedOptions[0].text.split(" ·")[0]}) · 입력 ${res.usage.input_tokens.toLocaleString()} / 출력 ${res.usage.output_tokens.toLocaleString()} 토큰`);
   } else {
-    if (!current.el.textContent) current.el.remove();
+    if (!current.el._raw) current.el.remove();
     const errEl = addMsg("error", res.error);
     if (res.setup) { // 앱 설치·로그인이 필요: 버튼 하나로 안내 창 열기
       const b = document.createElement("button"); b.className = "setup-btn"; b.textContent = `${aiName()} 앱 설치·로그인 하기`;
