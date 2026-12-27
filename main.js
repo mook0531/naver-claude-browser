@@ -155,7 +155,7 @@ function displayUrl(u) {
   return u;
 }
 const TAB_PRELOAD = path.join(__dirname, "tab-preload.js");
-const TAB_PREFS = { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: TAB_PRELOAD };
+const TAB_PREFS = { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: TAB_PRELOAD, plugins: true }; // plugins: PDF를 크롬처럼 탭 안에서 보기
 
 // hidden: Claude가 숨어서 일하는 작업 창 (화면에 안 보이고 트레이 아이콘으로만 표시)
 function createWindow(url, { background = false, adoptTab = null, at = null, hidden = false } = {}) {
@@ -459,7 +459,41 @@ driver.setOnSessionChange(pushAllSoon);
 const hiddenOn = () => loadPrefs().claudeHidden !== false;
 driver.setHiddenPolicy(hiddenOn);
 let appQuitting = false;
-app.on("before-quit", () => { appQuitting = true; });
+app.on("before-quit", () => { saveSession(); appQuitting = true; });
+
+// ---------- 시작할 때 이전 탭 다시 열기 (크롬의 '중단한 위치에서 계속하기') ----------
+// 사용자가 보던 창(숨은 AI 작업 창 제외)의 탭 주소를 10초마다 저장해 두었다가 다음에 켤 때 다시 연다.
+const sessionPath = () => path.join(app.getPath("userData"), "last-session.json");
+const restoreOn = () => loadPrefs().restoreSession !== false;
+function saveSession() {
+  try {
+    const list = allWins().filter((w) => !w.claudeWork && w.win.isVisible()).map((w) => {
+      const tabs = w.order.map((id) => tabMap.get(id)).filter((t) => t && !t.wc.isDestroyed())
+        .map((t) => displayUrl(t.wc.getURL()) || "").filter((u) => /^(https?:|browser:\/\/)/i.test(u));
+      const active = Math.max(0, w.order.filter((id) => { const t = tabMap.get(id); return t && !t.wc.isDestroyed() && /^(https?:|browser:\/\/)/i.test(displayUrl(t.wc.getURL()) || ""); }).indexOf(w.activeTab));
+      return { tabs, active, bounds: w.win.isMaximized() ? null : w.win.getBounds(), maximized: w.win.isMaximized() };
+    }).filter((w) => w.tabs.length && !(w.tabs.length === 1 && w.tabs[0] === NEWTAB));
+    if (!list.length) return; // 창을 모두 닫았으면 마지막 저장을 그대로 둔다 (다음에 그 창을 다시 연다)
+    fs.writeFileSync(sessionPath(), JSON.stringify({ t: Date.now(), windows: list.slice(0, 10) }));
+  } catch {}
+}
+function restoreSession() {
+  let d; try { d = JSON.parse(fs.readFileSync(sessionPath(), "utf8")); } catch { return false; }
+  const list = (d && d.windows || []).filter((w) => w.tabs && w.tabs.length);
+  if (!list.length) return false;
+  for (const w of list) {
+    const tabs = w.tabs.slice(0, 50);
+    const info = createWindow(tabs[0]);
+    if (w.bounds) try { info.win.setBounds(w.bounds); } catch {}
+    if (w.maximized) info.win.maximize();
+    for (const u of tabs.slice(1)) createTab(info, u, { activate: false });
+    const act = info.order[Math.min(w.active || 0, info.order.length - 1)];
+    if (act) activateTab(info, act);
+  }
+  logger.log("INFO", `이전 탭 다시 열기: 창 ${list.length}개, 탭 ${list.reduce((n, w) => n + w.tabs.length, 0)}개`);
+  return true;
+}
+setInterval(() => { if (!appQuitting) saveSession(); }, 10000);
 const isLoginUrl = (u) => /^https:\/\/(nid\.naver\.com\/nidlogin|nid\.naver\.com\/login|accounts\.google\.com|searchad\.naver\.com\/login|ads\.naver\.com\/login)/i.test(u || "");
 const workWins = () => allWins().filter((w) => w.claudeWork);
 function showWorkWindow(info, notice) {
@@ -828,6 +862,8 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
     ] },
     { label: "AI는 브라우저 뒤에서 숨어서 작업 (트레이 아이콘)", type: "checkbox", checked: hiddenOn(),
       click: (m) => { savePrefs({ ...loadPrefs(), claudeHidden: m.checked }); updateTray(); } },
+    { label: "시작할 때 이전 탭 다시 열기", type: "checkbox", checked: restoreOn(),
+      click: (m) => savePrefs({ ...loadPrefs(), restoreSession: m.checked }) },
     { label: "AI는 새 탭에서 작업 시작", type: "checkbox", checked: loadPrefs().claudeNewTab !== false,
       click: (m) => savePrefs({ ...loadPrefs(), claudeNewTab: m.checked }) },
     { label: "방문 기록", accelerator: "CmdOrCtrl+H", click: cmd("history") },
@@ -842,6 +878,8 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
     ] },
     { type: "separator" },
     { label: "인쇄...", accelerator: "CmdOrCtrl+P", click: cmd("print") },
+    { label: "이 페이지 한국어로 번역", enabled: !!(wc && /^https?:/i.test(wc.getURL())), click: () => translatePage(info, wc) },
+    { label: "화면 캡처 (복사 + 다운로드 폴더에 저장)", enabled: !!wc, click: () => captureTab(info, wc) },
     { label: "찾기...", accelerator: "CmdOrCtrl+F", click: cmd("find") },
     { label: "다른 이름으로 페이지 저장...", accelerator: "CmdOrCtrl+S", click: cmd("save") },
     { label: "이 페이지를 크롬(기본 브라우저)에서 열기", accelerator: "CmdOrCtrl+Shift+O", click: () => { if (wc && /^https?:/i.test(wc.getURL())) shell.openExternal(wc.getURL()); } },
@@ -1426,6 +1464,25 @@ function buildMenu() {
   ]));
 }
 
+// ---------- 페이지 번역 (구글 번역으로 같은 페이지를 한국어로 새 탭에) ----------
+function translatePage(info, wc) {
+  const u = wc && wc.getURL(); if (!u || !/^https?:/i.test(u)) return;
+  createTab(info, "https://translate.google.com/translate?sl=auto&tl=ko&hl=ko&u=" + encodeURIComponent(u), { index: info.order.indexOf(info.activeTab) + 1 });
+}
+// ---------- 화면 캡처: 지금 보이는 페이지를 클립보드에 복사하고 다운로드 폴더에 PNG로 저장 ----------
+async function captureTab(info, wc) {
+  try {
+    const img = await wc.capturePage();
+    clipboard.writeImage(img);
+    const d = new Date(), pad = (n) => String(n).padStart(2, "0");
+    const name = `화면캡처_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.png`;
+    const file = path.join(app.getPath("downloads"), name);
+    fs.writeFileSync(file, img.toPNG());
+    sendTo(info, "ui:notice", `📸 화면을 캡처했습니다 · 복사됨(Ctrl+V로 붙여넣기) · 저장: 다운로드\\${name}`);
+    logger.log("INFO", "화면 캡처:", file);
+  } catch (e) { sendTo(info, "ui:notice", "화면 캡처를 하지 못했습니다: " + e.message); }
+}
+
 // ---------- 크롬과 같은 페이지 기능: 확대/축소, 인쇄, 저장, 소스 보기, 내부 화면 ----------
 const ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
 function zoomStep(wc, dir) {
@@ -1525,6 +1582,8 @@ function showContextMenu(info, wc, p, popupWin) {
       { label: "새로고침", click: () => wc.reload() });
     sep();
     items.push({ label: "다른 이름으로 저장...", click: () => savePageAs(info, wc) }, { label: "인쇄...", click: () => wc.print({}, () => {}) });
+    if (http(wc.getURL())) items.push({ label: "한국어로 번역", click: () => translatePage(info, wc) });
+    items.push({ label: "화면 캡처", click: () => captureTab(info, wc) });
     if (http(wc.getURL())) items.push({ label: "크롬(기본 브라우저)에서 열기", click: () => shell.openExternal(wc.getURL()) });
     sep();
     if (http(wc.getURL())) items.push({ label: "페이지 소스 보기", click: () => createTab(info, "view-source:" + wc.getURL(), { index: info.order.indexOf(info.activeTab) + 1 }) });
@@ -1943,7 +2002,7 @@ if (!app.requestSingleInstanceLock()) {
     buildMenu();
     // Claude가 도구를 쓰려고 켠 경우: 하던 작업을 가로채지 않게 포커스 없이 띄운다
     if (process.argv.includes("--from-claude") && hiddenOn()) logger.log("INFO", "Claude가 숨김 모드로 실행 (트레이 아이콘만)");
-    else createWindow(undefined, { background: process.argv.includes("--from-claude") });
+    else if (process.argv.includes("--from-claude") || !restoreOn() || !restoreSession()) createWindow(undefined, { background: process.argv.includes("--from-claude") });
     updateTray();
     startUpdater();
     startChromeSync();
