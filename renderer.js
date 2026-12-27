@@ -740,7 +740,7 @@ async function selectProvider(id, { quiet } = {}) {
   document.documentElement.style.setProperty("--ai-accent", color);
   $("toggle-panel").textContent = `${mark} ${pInfo().name} 대화창`;
   $("question").placeholder = `${pInfo().name}에게 질문하세요 (Ctrl+Enter 전송)`;
-  document.querySelectorAll("#provider-tabs .pv").forEach((b) => b.classList.toggle("on", b.dataset.p === id));
+
   $("key").placeholder = pInfo().keyHint || "API 키";
   $("send").textContent = `${aiName()}에게 보내기`;
   const models = await window.api.aiModels(id);
@@ -748,6 +748,7 @@ async function selectProvider(id, { quiet } = {}) {
   for (const m of models) { const o = document.createElement("option"); o.value = m.id; o.textContent = m.label; sel.append(o); }
   const saved = ls.get("model:" + id) || (id === "anthropic" ? ls.get("model") : null);
   if (saved && models.some((m) => m.id === saved)) sel.value = saved;
+  syncPick();
   const has = await window.api.hasKey(id);
   // Claude는 넣어 둔 키로 바로 대화, ChatGPT·Gemini는 그 회사 웹사이트를 대화창에 띄워 내 계정으로
   applyMode(id === "anthropic" && has ? "api" : "web", has, quiet);
@@ -798,7 +799,29 @@ $("web-insert").onclick = async () => {
   } catch (e) { showNotice("페이지 내용을 읽지 못했습니다: " + e.message); }
 };
 $("model").onchange = () => ls.set("model:" + provider, $("model").value);
-document.querySelectorAll("#provider-tabs .pv").forEach((b) => (b.onclick = () => selectProvider(b.dataset.p)));
+// 대화창 맨 위: AI와 버전을 고르는 칸 하나 (Claude는 버전별, ChatGPT·Gemini는 웹사이트)
+async function buildPick() {
+  const pick = $("ai-pick"); pick.textContent = "";
+  const hasClaude = await window.api.hasKey("anthropic");
+  const claudeModels = hasClaude ? await window.api.aiModels("anthropic") : [];
+  const add = (group, items) => { const g = document.createElement("optgroup"); g.label = group; for (const [v, t] of items) { const o = document.createElement("option"); o.value = v; o.textContent = t; g.append(o); } pick.append(g); };
+  add("✳ Claude", hasClaude ? claudeModels.map((m) => ["anthropic:" + m.id, "Claude " + m.label]) : [["anthropic:", "Claude (claude.ai)"]]);
+  add("G ChatGPT", [["openai:", "ChatGPT (chatgpt.com)"]]);
+  add("✦ Gemini", [["gemini:", "Gemini (gemini.google.com)"]]);
+  syncPick();
+}
+function syncPick() {
+  const pick = $("ai-pick"), want = provider + ":" + (provider === "anthropic" && !$("model").hidden ? $("model").value : "");
+  if ([...pick.options].some((o) => o.value === want)) pick.value = want;
+  else { const o = [...pick.options].find((x) => x.value.startsWith(provider + ":")); if (o) pick.value = o.value; }
+}
+$("ai-pick").onchange = async () => {
+  const [p, m] = $("ai-pick").value.split(":");
+  if (m) ls.set("model:" + p, m);
+  if (!current) { history = []; $("chat").innerHTML = ""; } // 다른 AI·버전을 고르면 새 대화 ('새 대화' 버튼 대신)
+  await selectProvider(p);
+  if (m && [...$("model").options].some((o) => o.value === m)) { $("model").value = m; syncPick(); }
+};
 $("settings").onclick = () => { $("key-box").hidden = !$("key-box").hidden; };
 $("get-key").onclick = () => window.api.aiOpenKeyPage(provider);
 $("save-key").onclick = async () => {
@@ -809,7 +832,7 @@ $("save-key").onclick = async () => {
   setStatus(`${aiName()} API 키를 저장했습니다.`);
   selectProvider(provider, { quiet: true }); // 키로 실제 모델 목록 다시 받기
 };
-window.api.aiProviders().then((list) => { providers = list; return selectProvider(ls.get("provider") || "anthropic", { quiet: true }); });
+window.api.aiProviders().then((list) => { providers = list; return selectProvider(ls.get("provider") || "anthropic", { quiet: true }); }).then(buildPick);
 
 // ---------- 대화 ----------
 let history = [];        // AI에게 보내는 대화 기록 (AI를 바꿔도 이어서 보냄)
@@ -899,6 +922,7 @@ $("update-now").onclick = () => { $("update-text").textContent = "업데이트�
 $("update-later").onclick = () => { $("update-bar").hidden = true; };
 
 // ---------- 연결된 AI 표시 (Claude · ChatGPT · Antigravity) ----------
+const CHIP_TO_PANEL = { Claude: "anthropic", ChatGPT: "openai", Antigravity: "gemini" };
 const AI_LOOK = { Claude: { mark: "✳", color: "#d97757" }, ChatGPT: { mark: "G", color: "#10a37f" }, Antigravity: { mark: "A", color: "#4285f4" } };
 function renderAi(list) {
   const box = $("ai-chips"); box.textContent = "";
@@ -917,8 +941,10 @@ function renderAi(list) {
     b.querySelector(".ai-name").textContent = st === "idle" || st === "on" ? "" : `${a.name}${st === "working" ? " 작업 중" : st === "paused" ? " 멈춤" : many ? "" : " 연결됨"}`;
     const n = a.sessions.length;
     b.title = `${a.name}: ` + ({ working: "작업 중", paused: "멈춤", live: "연결됨 (이 브라우저 사용 중)", on: "연결됨 (앱 켜짐 · 대기 중)",
-      idle: a.running ? "앱은 켜져 있지만 연결 설정이 안 됨" : a.configured ? "연결 안 됨 (앱이 꺼져 있음)" : "연결 안 됨" })[st] + (n ? ` · 작업 탭 ${n}개` : "") + "\n누르면 작업 탭 보기·멈춤·연결 설정";
-    b.onclick = () => { const r = b.getBoundingClientRect(); window.api.aiMenu(a.name, r.left, r.bottom + 4); };
+      idle: a.running ? "앱은 켜져 있지만 연결 설정이 안 됨" : a.configured ? "연결 안 됨 (앱이 꺼져 있음)" : "연결 안 됨" })[st] + (n ? ` · 작업 탭 ${n}개` : "") + "\n누르면 대화창에서 " + (a.name === "Antigravity" ? "Gemini(구글 AI)와" : a.name + "와") + " 대화 · 오른쪽 클릭: 작업 탭·멈춤·연결 설정";
+    // 누르면 그 AI와 대화창에서 대화 (Antigravity는 웹 대화가 없어 같은 구글 AI인 Gemini로), 오른쪽 클릭은 작업 탭·연결 메뉴
+    b.onclick = () => { setPanel(true); selectProvider(CHIP_TO_PANEL[a.name] || "anthropic"); };
+    b.oncontextmenu = (ev) => { ev.preventDefault(); const r = b.getBoundingClientRect(); window.api.aiMenu(a.name, r.left, r.bottom + 4); };
     box.append(b);
   }
 }

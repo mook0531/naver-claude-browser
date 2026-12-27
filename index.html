@@ -62,18 +62,12 @@
 
   <div id="panel">
     <div id="panel-head">
-      <span id="provider-tabs" role="tablist" aria-label="대화할 AI 고르기">
-        <button data-p="anthropic" class="pv on" title="Claude (Anthropic)"><i style="--c:#d97757">✳</i>Claude</button>
-        <button data-p="openai" class="pv" title="ChatGPT (OpenAI)"><i style="--c:#10a37f">G</i>ChatGPT</button>
-        <button data-p="gemini" class="pv" title="Gemini (Google)"><i style="--c:#4285f4">✦</i>Gemini</button>
-      </span>
-      <span>
-        <select id="model" title="모델 선택">
-          <option value="claude-haiku-5-5">Haiku 5.5 · 가장 저렴</option>
-        </select>
-        <button id="clear" title="대화 지우기">새 대화</button>
-        <button id="settings" title="API 키 설정">⚙</button>
-        <button id="collapse-panel" title="대화창 접기 (Ctrl+Shift+L)">»</button>
+      <select id="ai-pick" title="대화할 AI와 버전 고르기"></select>
+      <span hidden>
+        <select id="model"><option value="claude-haiku-5-5">Haiku 5.5</option></select>
+        <button id="clear">새 대화</button>
+        <button id="settings">⚙</button>
+        <button id="collapse-panel">»</button>
       </span>
     </div>
     <div id="key-box" hidden>
