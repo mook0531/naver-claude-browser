@@ -749,12 +749,12 @@ async function selectProvider(id, { quiet } = {}) {
   const saved = ls.get("model:" + id) || (id === "anthropic" ? ls.get("model") : null);
   if (saved && models.some((m) => m.id === saved)) sel.value = saved;
   const has = await window.api.hasKey(id);
-  $("mode").value = ls.get("mode:" + id) || (has ? "api" : "web"); // 키가 있으면 예전처럼 바로, 없으면 로그인해서 쓰기
-  applyMode(has, quiet);
+  // Claude는 넣어 둔 키로 바로 대화, ChatGPT·Gemini는 그 회사 웹사이트를 대화창에 띄워 내 계정으로
+  applyMode(id === "anthropic" && has ? "api" : "web", has, quiet);
 }
 // 연결 방식: web = AI 웹사이트에 내 계정으로 로그인해서 (API 키 없음), api = API 키로
-function applyMode(has, quiet) {
-  const web = $("mode").value === "web";
+function applyMode(mode, has, quiet) {
+  const web = mode === "web";
   document.body.classList.toggle("panel-web", web);
   $("web-bar").hidden = !web; $("web-slot").hidden = !web; $("side-help").hidden = true;
   $("chat").hidden = web; $("composer").hidden = web; $("model").hidden = web; $("settings").hidden = web; $("clear").hidden = web;
@@ -763,7 +763,6 @@ function applyMode(has, quiet) {
   reportSide();
   if (!quiet && !web) setStatus(has ? `${aiName()}와 대화합니다.` : `${aiName()}를 쓰려면 API 키를 입력하세요. (키 받기 → 발급 페이지)`);
 }
-$("mode").onchange = async () => { ls.set("mode:" + provider, $("mode").value); applyMode(await window.api.hasKey(provider)); };
 let sideRaf = 0;
 function reportSide() {
   cancelAnimationFrame(sideRaf);
@@ -810,8 +809,7 @@ $("save-key").onclick = async () => {
   setStatus(`${aiName()} API 키를 저장했습니다.`);
   selectProvider(provider, { quiet: true }); // 키로 실제 모델 목록 다시 받기
 };
-window.api.aiProviders().then((list) => { providers = list; return selectProvider(ls.get("provider") || "anthropic", { quiet: true }); })
-  .then(() => window.api.hasKey(provider)).then((has) => { if (!has) setStatus(`먼저 ${aiName()} API 키를 입력하세요.`); });
+window.api.aiProviders().then((list) => { providers = list; return selectProvider(ls.get("provider") || "anthropic", { quiet: true }); });
 
 // ---------- 대화 ----------
 let history = [];        // AI에게 보내는 대화 기록 (AI를 바꿔도 이어서 보냄)

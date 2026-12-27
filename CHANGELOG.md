@@ -3,6 +3,11 @@
 버전은 브라우저·Claude 플러그인·확장 프로그램이 모두 같은 번호를 씁니다.
 지금 깔린 버전은 브라우저 창 제목, **Alt → 도움말 → 버전 정보**, `설치(Windows).bat` 마지막 화면에서 볼 수 있습니다.
 
+## 1.14.4
+- 대화창 단순화: '연결 방식(API 키로 쓰기)' 칸을 없앴습니다. 맨 위에서 Claude·ChatGPT·Gemini 중 하나를 누르기만 하면 됩니다.
+  - Claude: 넣어 둔 키로 예전처럼 바로 대화 (키가 없으면 claude.ai 화면)
+  - ChatGPT·Gemini: 그 회사 웹사이트가 대화창 안에 떠서 그대로 대화 (API 키 입력 칸 없음)
+
 ## 1.14.3
 - ChatGPT 앱 연결 (Claude 앱처럼, API 키 없이): 'ChatGPT실행(Windows).bat' 또는 ⋮ → AI 연결 → 'ChatGPT로 이 브라우저 쓰기'를 누르면 OpenAI Codex가 열립니다(처음 한 번 자동 설치). 'Sign in with ChatGPT'로 내 ChatGPT 계정에 로그인한 뒤 "네이버에서 ~ 찾아 줘"라고 시키면 이 브라우저를 씁니다.
 - 바로잡음: 예전 'ChatGPT연결'은 일반 ChatGPT 데스크톱 앱이 아니라 Codex용 설정이었습니다. 일반 ChatGPT 앱은 PC의 프로그램(이 브라우저)에 직접 연결하는 기능을 공식적으로 지원하지 않아 Codex를 씁니다.
