@@ -1,5 +1,5 @@
-// ChatGPT 데스크톱 앱에 네이버 + Claude 브라우저 연결.
-// ChatGPT 데스크톱 앱(그리고 Codex)은 ~/.codex/config.toml의 [mcp_servers.이름]에 적힌 로컬 도구(MCP)를 씁니다.
+// ChatGPT 계정으로 쓰는 OpenAI Codex(앱·명령창·VS Code)에 네이버 + Claude 브라우저 연결.
+// Codex는 ~/.codex/config.toml의 [mcp_servers.이름]에 적힌 로컬 도구(MCP)를 씁니다.
 // 여기에 이 폴더의 mcp-bridge.js를 등록합니다. 다시 실행해도 같은 내용이 한 번만 들어갑니다.
 const fs = require("fs");
 const os = require("os");
@@ -42,16 +42,14 @@ fs.mkdirSync(home, { recursive: true });
 if (text) fs.copyFileSync(file, `${file}.bak-${new Date().toISOString().replace(/[:.]/g, "-")}`);
 fs.writeFileSync(file, out.join("\n") + "\n", "utf8");
 
-console.log(remove ? `\nChatGPT 연결을 지웠습니다: ${file}\n` : `
+console.log(remove ? `\nChatGPT(Codex) 연결을 지웠습니다: ${file}\n` : `
 ==============================================================
- ChatGPT 데스크톱 앱에 연결했습니다.
- 설정 파일: ${file}
+ ChatGPT(Codex)에 연결했습니다.  설정 파일: ${file}
 
- 1. ChatGPT 앱을 완전히 종료했다가 다시 실행하세요.
- 2. ChatGPT 설정 → MCP servers 에 '${NAME}'이 보이는지 확인하세요.
-    (대화 입력창에 /mcp 를 입력해도 연결된 도구가 보입니다)
- 3. "네이버에서 오늘 날씨 검색해 줘" 라고 해 보세요.
-    처음에는 도구 사용 허락을 물어봅니다.
+ Codex는 ChatGPT 계정으로 로그인해서 쓰는 OpenAI 앱입니다 (API 키 필요 없음).
+ 'ChatGPT실행(Windows).bat'을 실행하면 Codex가 켜지고,
+ "네이버에서 오늘 날씨 검색해 줘" 처럼 시키면 이 브라우저를 씁니다.
+ (Codex 앱이나 VS Code의 Codex를 쓰신다면 다시 실행하면 됩니다)
 
  * 이 폴더(${__dirname})를 옮겼다면 이 파일을 다시 실행하세요.
 ==============================================================

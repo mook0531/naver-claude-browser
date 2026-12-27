@@ -363,7 +363,7 @@ function aiConfigured(name) {
   return has(path.join(home, ".gemini", "config", "mcp_config.json")) || has(path.join(home, ".gemini", "antigravity", "mcp_config.json"));
 }
 // 각 AI 앱이 지금 켜져 있는지 (켜져 있고 연결 설정이 돼 있으면 "연결됨"으로 색을 칠함). 20초마다 확인
-const AI_PROCS = { Claude: /^claude(\.exe)?$/i, ChatGPT: /^chatgpt(\.exe)?$/i, Antigravity: /^antigravity(\.exe)?$/i };
+const AI_PROCS = { Claude: /^claude(\.exe)?$/i, ChatGPT: /^(chatgpt|codex)(\.exe)?$/i, Antigravity: /^antigravity(\.exe)?$/i };
 const aiRunning = {};
 function checkAiApps() {
   const { execFile } = require("child_process");
@@ -417,6 +417,13 @@ function runAiSetup(name, remove, win) {
     message: r.status === 0 ? (remove ? `${name} 연결을 지웠습니다.` : `${name}에 연결했습니다.`) : `${name} 연결에 실패했습니다.`,
     detail: r.status === 0 ? (remove ? "" : `${name} 앱을 완전히 종료했다가 다시 실행하면 이 브라우저를 쓸 수 있습니다.`) : (r.stderr || r.stdout || "").slice(0, 600) });
 }
+// ChatGPT 계정으로 쓰는 OpenAI Codex를 연다 (처음이면 설치하고 ChatGPT 로그인)
+function openChatGPTApp(win) {
+  if (process.platform !== "win32") return dialog.showMessageBox(win, { type: "info", message: "터미널에서 codex 를 실행하세요.", detail: "설치: npm install -g @openai/codex", buttons: ["확인"], noLink: true });
+  const bat = path.join(__dirname, "ChatGPT실행(Windows).bat");
+  logger.log("INFO", "ChatGPT(Codex) 실행");
+  shell.openPath(bat).then((err) => { if (err) dialog.showMessageBox(win, { type: "warning", message: "ChatGPT(Codex)를 열지 못했습니다.", detail: `브라우저 폴더의 'ChatGPT실행(Windows).bat'을 직접 실행해 주세요.\n${err}`, buttons: ["확인"], noLink: true }); });
+}
 const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "방금" : m < 60 ? `${m}분 전` : `${Math.round(m / 60)}시간 전`; };
 ipcMain.on("ai:menu", (e, name, x, y) => {
   const win = BrowserWindow.fromWebContents(e.sender);
@@ -440,6 +447,7 @@ ipcMain.on("ai:menu", (e, name, x, y) => {
     else items.push({ label: `${name}에게 다시 맡기기`, click: () => { for (const s of a.sessions) driver.resumeTab(s.tabId); pushAllSoon(); } });
   }
   items.push({ type: "separator" });
+  if (name === "ChatGPT") items.push({ label: "ChatGPT로 이 브라우저 쓰기 (Codex 열기)", click: () => openChatGPTApp(win) });
   if (AI_SETUP[name]) {
     if (!a.configured) items.push({ label: `${name}에 연결하기...`, click: () => runAiSetup(name, false, win) });
     else items.push({ label: `${name} 연결 다시 설정`, click: () => runAiSetup(name, false, win) }, { label: `${name} 연결 해제`, click: () => runAiSetup(name, true, win) });
@@ -810,6 +818,7 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
     { label: "저장된 작업 (Claude)", click: cmd("skills") },
     { label: "AI 연결", submenu: [
       { label: "Claude: 기본 연결 (설치할 때 등록됨)", enabled: false },
+      { label: "ChatGPT로 이 브라우저 쓰기 (Codex 열기, API 키 없음)", click: () => openChatGPTApp(info.win) },
       { label: aiConfigured("ChatGPT") ? "ChatGPT 연결 다시 설정" : "ChatGPT에 연결하기...", click: () => runAiSetup("ChatGPT", false, info.win) },
       { label: aiConfigured("Antigravity") ? "Antigravity 연결 다시 설정" : "Google Antigravity에 연결하기...", click: () => runAiSetup("Antigravity", false, info.win) },
     ] },
