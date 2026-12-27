@@ -1951,7 +1951,11 @@ if (!app.requestSingleInstanceLock()) {
     startMcpServer({
       userDataDir: app.getPath("userData"),
       // "Claude가 조작 중" 표시는 그 대화가 작업하는 창에만
-      onActivity: (label, tabId) => {
+      onActivity: (label, tabId, meta) => {
+        if (meta) { // 대화창에 "작업 중" 말풍선 (모든 창)
+          const msg = { sid: meta.sid, who: meta.who, say: label ? meta.say : null, tabId };
+          for (const w of allWins()) sendTo(w, "ai:talk", msg);
+        }
         if (tabId) claudeTouched.set(tabId, Date.now()); // Claude가 조작 중인 탭에는 비밀번호를 자동으로 채우지 않는다
         if (tabId) { if (label) claudeWorking.set(tabId, label); else claudeWorking.delete(tabId); pushAllSoon(); }
         const t = tabId && tabMap.get(tabId), info = t && wins.get(t.winId);

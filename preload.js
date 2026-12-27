@@ -87,6 +87,7 @@ contextBridge.exposeInMainWorld("api", {
   version: () => ipcRenderer.invoke("app:version"),
   onFocusAddress: (cb) => ipcRenderer.on("ui:focus-address", () => cb()),
   onTabsShortcut: (cb) => ipcRenderer.on("tabs:shortcut", (_e, key) => cb(key)),
+  onAiTalk: (cb) => ipcRenderer.on("ai:talk", (_e, m) => cb(m)),
   onMcpActivity: (cb) => ipcRenderer.on("mcp:activity", (_e, label) => cb(label)),
   updateStatus: () => ipcRenderer.invoke("update:status"),
   onUpdateReady: (cb) => ipcRenderer.on("update:ready", (_e, r) => cb(r)),

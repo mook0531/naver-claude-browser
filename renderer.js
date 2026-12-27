@@ -710,6 +710,45 @@ window.api.onMcpActivity((label) => {
   else mcpTimer = setTimeout(() => { $("mcp-activity").hidden = true; document.title = BASE_TITLE; }, 1500);
 });
 
+// ---------- AI 앱이 브라우저로 일할 때: 대화창에 대화하듯 "작업 중" 말풍선 ----------
+const talks = new Map(); // sid → { el, list, lines, timer, n }
+const AI_ICON = { Claude: ["✳", "#d97757"], ChatGPT: ["G", "#10a37f"], Antigravity: ["A", "#4285f4"] };
+window.api.onAiTalk(({ sid, who, say }) => {
+  if (!sid) return;
+  const key = String(sid);
+  let t = talks.get(key);
+  if (say) {
+    if (!t || t.done) {
+      const [ic, color] = AI_ICON[who.client] || ["🤖", "#03c75a"];
+      const el = document.createElement("div"); el.className = "msg ai-work"; el.style.setProperty("--wc", who.color || color);
+      const head = document.createElement("div"); head.className = "aw-head";
+      head.innerHTML = `<i style="background:${color}">${ic}</i><b></b><span class="aw-state">작업 중<span class="dots"><s>.</s><s>.</s><s>.</s></span></span>`;
+      head.querySelector("b").textContent = who.no ? `${who.client} ${who.no}` : who.client;
+      const list = document.createElement("div"); list.className = "aw-list";
+      el.append(head, list);
+      const chat = $("chat"), atBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 60;
+      chat.appendChild(el); if (atBottom || !t) chat.scrollTop = chat.scrollHeight;
+      t = { el, list, n: 0, last: "" }; talks.set(key, t);
+    }
+    clearTimeout(t.timer);
+    t.el.classList.remove("done");
+    if (say !== t.last) { // 같은 말 반복은 한 줄로
+      const prev = t.list.lastElementChild; if (prev) prev.classList.add("past");
+      const line = document.createElement("div"); line.className = "aw-line"; line.textContent = say; t.list.append(line);
+      t.last = say; t.n++;
+      while (t.list.children.length > 6) t.list.firstElementChild.remove(); // 최근 6줄만
+      const chat = $("chat"); if (chat.scrollHeight - chat.scrollTop - chat.clientHeight < 120) chat.scrollTop = chat.scrollHeight;
+    }
+  } else if (t && !t.done) {
+    clearTimeout(t.timer);
+    t.timer = setTimeout(() => { // 몇 초 동안 다음 동작이 없으면 끝난 것으로
+      t.done = true; t.el.classList.add("done");
+      const last = t.list.lastElementChild; if (last) last.classList.add("past");
+      t.el.querySelector(".aw-state").textContent = `작업 끝 · ${t.n}단계 · 답은 ${t.el.querySelector("b").textContent.replace(/ \d+$/, "")} 앱에서 확인하세요`;
+    }, 6000);
+  }
+});
+
 // ---------- 앱 안의 Claude 패널 접기/펴기 (창이 좁으면 기본으로 접힘) ----------
 function setPanel(show) {
   document.body.classList.toggle("panel-hidden", !show);

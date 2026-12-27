@@ -36,6 +36,9 @@ const aiStatus = () => ({
   sessions: [...sessions.entries()].filter(([s, v]) => Date.now() - v.lastUsed < IDLE_MS || paused.has(s))
     .map(([s, v]) => ({ sid: s, no: v.no, color: v.color, client: v.client || "Claude", tabId: v.tabId, lastUsed: v.lastUsed, paused: paused.has(s) })),
 });
+const nowDoing = new Map(); // sid → 지금 하는 일 (포인터 말풍선용)
+const whoOf = (sid) => { const v = sid && sessions.get(sid); return v ? { client: v.client || "Claude", no: v.no, color: v.color } : { client: clientOf.get(sid) || "AI", no: 0 }; };
+const setDoing = (sid, text) => { if (!sid) return; if (text) nowDoing.set(sid, text); else nowDoing.delete(sid); };
 const newSession = (tabId, sid) => { const no = ++sessionNo; return { tabId, lastUsed: Date.now(), no, color: COLORS[(no - 1) % COLORS.length], client: clientOf.get(sid) || "Claude" }; };
 // 사용자가 멈춘 대화: 다시 맡길 때까지 모든 도구가 멈춘다. resumed: 다시 맡긴 뒤 첫 결과에 안내를 붙인다
 const paused = new Set(), resumed = new Set();
@@ -441,9 +444,9 @@ const POINTER_JS = (x, y, fx, label) => `(() => {
 })()`;
 async function showPointer(c, x, y, fx) {
   try {
-    const sid = ctx() && ctx().sid, v = sid && sessions.get(sid);
-    const who = v ? `${v.client} ${v.no}` : "AI";
-    await c.executeJavaScriptInIsolatedWorld(1001, [{ code: POINTER_JS(Math.round(x), Math.round(y), fx, "🤖 " + who) }]);
+    const sid = ctx() && ctx().sid, w = whoOf(sid), doing = nowDoing.get(sid);
+    const who = w.no ? `${w.client} ${w.no}` : w.client;
+    await c.executeJavaScriptInIsolatedWorld(1001, [{ code: POINTER_JS(Math.round(x), Math.round(y), fx, "🤖 " + who + (doing ? " · " + doing : "")) }]);
     await sleep(fx ? 480 : 450); // 포인터가 움직이는 모습이 보이도록 잠깐 기다렸다가 누른다
   } catch {}
 }
@@ -645,7 +648,7 @@ async function screenshot(region) {
 async function pauseAwareSleep(ms) { const end = Date.now() + ms; while (Date.now() < end) { ready(); await sleep(Math.min(100, end - Date.now())); } ready(); }
 
 module.exports = {
-  setSessionClient, aiStatus, pauseAwareSleep, waitFor, setOnSessionChange, ownerOf, pauseTab, resumeTab, isPaused, takeResumedNote, PAUSED_MSG,
+  setSessionClient, aiStatus, whoOf, setDoing, pauseAwareSleep, waitFor, setOnSessionChange, ownerOf, pauseTab, resumeTab, isPaused, takeResumedNote, PAUSED_MSG,
   setStartPolicy: (fn) => { startInNewTab = fn; },
   setHiddenPolicy: (fn) => { hiddenMode = fn; },
   setOnNeedUser: (fn) => { needUser = fn; },

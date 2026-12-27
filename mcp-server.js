@@ -48,6 +48,39 @@ function lockOn(key, fn) {
 }
 
 // sid: Claude 대화(세션)마다 연결 다리가 붙여 보내는 식별자. 없으면(예전 연결 방식) 사용자가 보는 탭에서 한 번에 하나씩.
+// 대화창 말풍선용: 도구 호출을 사람 말투로 ("네이버에서 '날씨' 검색하고 있어요")
+const cut = (s, n = 40) => { s = String(s || ""); return s.length > n ? s.slice(0, n) + "…" : s; };
+const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return cut(u, 30); } };
+function speak(name, a) {
+  switch (name) {
+    case "naver_search": return `네이버에서 '${cut(a.query)}' 검색하고 있어요`;
+    case "naver_shopping_search": return `네이버 쇼핑에서 '${cut(a.query)}' 상품을 찾고 있어요`;
+    case "navigate": return a.url === "back" ? "이전 페이지로 돌아가요" : a.url === "forward" ? "다음 페이지로 가요" : a.url === "reload" ? "페이지를 새로고침해요" : `${host(a.url)} 페이지를 열고 있어요`;
+    case "get_page_text": return a.contains ? `페이지에서 '${cut(a.contains)}' 부분을 읽고 있어요` : "페이지 내용을 읽고 있어요";
+    case "read_page": return "화면 구성을 살펴보고 있어요";
+    case "find": return `'${cut(a.query)}'을(를) 찾고 있어요`;
+    case "click": return a.double ? "더블클릭할게요" : "클릭할게요";
+    case "type_text": return `'${cut(a.text, 30)}' 입력하고 있어요`;
+    case "press_key": return /enter|return/i.test(a.key || "") ? "Enter를 눌러요" : `${cut(a.key, 20)} 키를 눌러요`;
+    case "scroll": return a.direction === "up" ? "위로 스크롤해요" : "아래로 스크롤해서 더 보고 있어요";
+    case "scroll_to": return "그 부분이 보이게 스크롤해요";
+    case "set_value": return "값을 입력하고 있어요";
+    case "wait_for": return `'${cut(a.text, 30)}'이(가) 나올 때까지 기다리고 있어요`;
+    case "screenshot": return "화면을 보고 있어요";
+    case "run_steps": return `${(a.steps || []).length}가지 동작을 이어서 하고 있어요`;
+    case "new_tab": return a.url ? `새 탭에서 ${host(a.url)} 를 열어요` : "새 탭을 열어요";
+    case "new_window": return "새 창을 열어요";
+    case "switch_tab": return "다른 탭으로 옮겨 가요";
+    case "close_tab": return "작업한 탭을 닫아요";
+    case "list_tabs": return "열린 탭을 확인하고 있어요";
+    case "list_bookmarks": return "북마크를 찾아보고 있어요";
+    case "add_bookmark": return "북마크에 추가해요";
+    case "use_current_tab": return "지금 보고 계신 탭에서 작업할게요";
+    case "run_skill": return `저장된 작업 '${cut(a.name, 20)}'을(를) 실행해요`;
+    default: return "작업하고 있어요";
+  }
+}
+
 function buildServer(onActivity, sid) {
   const server = new McpServer({ name: "naver-browser", version: APP_VERSION }, { instructions: INSTRUCTIONS });
 
@@ -68,7 +101,9 @@ function buildServer(onActivity, sid) {
         return { isError: true, content: [{ type: "text", text: "오류: " + (e.message || e) }] };
       }
       return lockOn(tabId || "global", () => b.inSession(sid, tabId, async () => {
-        onActivity(label(args), tabId);
+        const say = speak(name, args);
+        b.setDoing(sid, say);
+        onActivity(label(args), tabId, { sid, say, who: b.whoOf(sid) });
         try {
           const note = b.takeResumedNote(sid);
           const out = await fn(args);
@@ -79,7 +114,8 @@ function buildServer(onActivity, sid) {
           logger.log("TOOL", `${name} ${JSON.stringify(args).slice(0, 200)} [${tabId || "-"}]:`, e.message || e);
           return { isError: true, content: [{ type: "text", text: "오류: " + (e.message || e) }] };
         } finally {
-          onActivity(null, b.currentTabId() || tabId);
+          b.setDoing(sid, null);
+          onActivity(null, b.currentTabId() || tabId, { sid, who: b.whoOf(sid) });
         }
       }));
     });
