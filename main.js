@@ -459,7 +459,8 @@ ipcMain.on("ai:menu", (e, name, x, y) => {
 });
 driver.setOnSessionChange(pushAllSoon);
 // ---------- 숨어서 작업 (Ego Lite처럼) + 트레이 아이콘 ----------
-const hiddenOn = () => loadPrefs().claudeHidden !== false;
+// 숨어서 작업 기능은 1.17.2에서 뺐습니다 (잘 동작하지 않음): AI는 늘 보이는 창의 탭에서 일한다
+const hiddenOn = () => false;
 driver.setHiddenPolicy(hiddenOn);
 let appQuitting = false;
 app.on("before-quit", () => { saveSession(); appQuitting = true; });
@@ -554,7 +555,6 @@ function updateTray() {
     { label: "작업 창 모두 숨기기", enabled: items.some((i) => i.w.win.isVisible()), click: () => { for (const i of items) i.w.win.hide(); } },
     { type: "separator" },
     { label: "브라우저 창 열기", click: () => { const v = allWins().find((w) => !w.claudeWork); if (v) { v.win.show(); v.win.focus(); } else createWindow(); } },
-    { label: "AI(Claude·ChatGPT·Antigravity)는 숨어서 작업", type: "checkbox", checked: hiddenOn(), click: (m) => { savePrefs({ ...loadPrefs(), claudeHidden: m.checked }); updateTray(); } },
     { type: "separator" },
     { label: "끝내기", click: () => app.quit() },
   ]));
@@ -891,8 +891,6 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
       { label: "확장 프로그램 관리", click: cmd("extensions") },
       { label: "크롬 웹 스토어 열기", click: () => createTab(info, "https://chromewebstore.google.com/category/extensions?hl=ko") },
     ] },
-    { label: "AI는 브라우저 뒤에서 숨어서 작업 (트레이 아이콘)", type: "checkbox", checked: hiddenOn(),
-      click: (m) => { savePrefs({ ...loadPrefs(), claudeHidden: m.checked }); updateTray(); } },
     { label: "시작할 때 이전 탭 다시 열기", type: "checkbox", checked: restoreOn(),
       click: (m) => savePrefs({ ...loadPrefs(), restoreSession: m.checked }) },
     { label: `메모리 절약 (${Number(loadPrefs().memorySaverMinutes) || 60}분 안 본 탭 재우기)`, submenu: [
