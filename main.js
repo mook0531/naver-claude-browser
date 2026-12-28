@@ -2160,6 +2160,7 @@ if (!app.requestSingleInstanceLock()) {
           const msg = { sid: meta.sid, who: meta.who, say: label ? meta.say : null, tabId };
           for (const w of allWins()) sendTo(w, "ai:talk", msg);
         }
+        if (tabId) { const tt = tabMap.get(tabId); if (tt && !tt.wc.isDestroyed() && !tt.noThrottleSet) { tt.wc.setBackgroundThrottling(false); tt.noThrottleSet = true; } } // AI 작업 탭은 뒤에 있어도 느려지지 않게 (여러 AI 동시 작업)
         if (tabId) claudeTouched.set(tabId, Date.now()); // Claude가 조작 중인 탭에는 비밀번호를 자동으로 채우지 않는다
         if (tabId) { if (label) claudeWorking.set(tabId, label); else claudeWorking.delete(tabId); pushAllSoon(); }
         const t = tabId && tabMap.get(tabId), info = t && wins.get(t.winId);
