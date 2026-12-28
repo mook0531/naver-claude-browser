@@ -92,6 +92,7 @@ contextBridge.exposeInMainWorld("api", {
   onFocusAddress: (cb) => ipcRenderer.on("ui:focus-address", () => cb()),
   onTabsShortcut: (cb) => ipcRenderer.on("tabs:shortcut", (_e, key) => cb(key)),
   aiWorkMenu: (items, x, y) => ipcRenderer.send("ai:work-menu", items, x, y),
+  siteMenu: (x, y) => ipcRenderer.send("site:menu", x, y),
   showAiWork: (tabId) => ipcRenderer.send("ai:show-work", tabId),
   onAiTalk: (cb) => ipcRenderer.on("ai:talk", (_e, m) => cb(m)),
   onMcpActivity: (cb) => ipcRenderer.on("mcp:activity", (_e, label) => cb(label)),

@@ -285,3 +285,6 @@ body.html-full #tabbar, body.html-full #toolbar, body.html-full #bookmarks, body
 .aw-pop { position: fixed; z-index: 1000; background: #fff; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.25); padding: 4px; display: flex; flex-direction: column; min-width: 260px; }
 .aw-pop button { text-align: left; border: 0; background: none; padding: 8px 10px; border-radius: 6px; font: 13px system-ui, sans-serif; cursor: pointer; }
 .aw-pop button:hover { background: #f1f3f4; }
+
+#site-icon.secure, #site-icon.insecure { cursor: pointer; border-radius: 50%; }
+#site-icon.secure:hover, #site-icon.insecure:hover { background-color: rgba(0,0,0,.08); }

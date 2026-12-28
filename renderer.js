@@ -101,7 +101,7 @@ function renderTabs() {
   lastShownTab = state.activeId;
   const u = a.url || "";
   $("site-icon").className = /^https:/i.test(u) ? "secure" : /^http:/i.test(u) ? "insecure" : "search";
-  $("site-icon").title = /^https:/i.test(u) ? "보안 연결" : /^http:/i.test(u) ? "주의 요함: 안전하지 않은 연결" : "";
+  $("site-icon").title = (/^https:/i.test(u) ? "보안 연결" : /^http:/i.test(u) ? "주의 요함: 안전하지 않은 연결" : "") + (/^https?:/i.test(u) ? "\n누르면 사이트 정보 · 알림·위치·카메라 권한" : "");
   $("back").disabled = !a.canGoBack;
   $("forward").disabled = !a.canGoForward;
   $("reload").classList.toggle("loading", !!a.loading);
@@ -1149,3 +1149,6 @@ $("ver-btn").onclick = () => window.api.updateCheck();
 window.api.onUpdateInfo(renderVer);
 window.api.onUpdateReady(() => window.api.updateInfo().then(renderVer));
 window.api.updateInfo().then(renderVer);
+
+// 주소창 왼쪽 자물쇠: 사이트 정보·권한 메뉴 (크롬과 같음)
+$("site-icon").addEventListener("click", () => { const r = $("site-icon").getBoundingClientRect(); window.api.siteMenu(r.left, r.bottom + 6); });

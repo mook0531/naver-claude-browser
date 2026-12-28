@@ -143,7 +143,7 @@ const HOME = "https://www.naver.com/";
 // ---------- 내부 화면 (크롬의 chrome://newtab, chrome://history 같은 것) ----------
 // 주소창에는 browser://이름 으로 보이고, 실제로는 앱 폴더 pages/이름.html 을 연다
 const PAGES_BASE = pathToFileURL(path.join(__dirname, "pages") + path.sep).href;
-const INTERNAL = ["newtab", "history", "downloads", "passwords", "skills", "extensions"];
+const INTERNAL = ["newtab", "history", "downloads", "passwords", "skills", "extensions", "settings"];
 const NEWTAB = "browser://newtab";
 function realUrl(u) {
   const m = /^browser:\/\/([a-z]+)\/?(.*)$/i.exec(u || "");
@@ -901,6 +901,7 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
     { label: "AI는 새 탭에서 작업 시작", type: "checkbox", checked: loadPrefs().claudeNewTab !== false,
       click: (m) => savePrefs({ ...loadPrefs(), claudeNewTab: m.checked }) },
     { label: "방문 기록", accelerator: "CmdOrCtrl+H", click: cmd("history") },
+    { label: "설정 · 알림·사이트 권한", click: () => openInternal(info, "settings") },
     { label: "다운로드", accelerator: "CmdOrCtrl+J", click: cmd("downloads") },
     { label: "닫은 탭 다시 열기", accelerator: "CmdOrCtrl+Shift+T", enabled: closedTabs.length > 0, click: () => reopenClosedTab(info) },
     { type: "separator" },
@@ -1866,6 +1867,41 @@ async function askSavePassword(wc, win) {
   finally { pwAsking.delete(key); }
 }
 
+// ---------- 사이트 권한 (크롬처럼 알림·위치·카메라/마이크를 사이트마다 묻고 기억) ----------
+const sitePerms = require("./site-perms").create({
+  app, session, dialog, BrowserWindow, loadPrefs, logger,
+  isInternal: (u) => typeof u === "string" && (u.startsWith(PAGES_BASE) || u.startsWith("file:")),
+  onChange: () => { for (const wc of webContents.getAllWebContents()) if (!wc.isDestroyed() && wc.getURL().startsWith(PAGES_BASE + "settings.html")) wc.send("internal:perms", sitePerms.list()); },
+});
+function openInternal(info, name) {
+  const existing = info.order.find((id) => { const t = tabMap.get(id); return t && !t.wc.isDestroyed() && t.wc.getURL().startsWith(PAGES_BASE + name + ".html"); });
+  if (existing) return activateTab(info, existing);
+  createTab(info, "browser://" + name, { index: info.order.indexOf(info.activeTab) + 1 });
+}
+// 주소창 왼쪽 자물쇠(사이트 정보) 메뉴: 이 사이트의 알림·위치·카메라/마이크
+ipcMain.on("site:menu", (e, x, y) => {
+  const info = winOf(e.sender); if (!info) return;
+  const t = tabMap.get(info.activeTab); if (!t) return;
+  const origin = sitePerms.originOf(t.sleeping ? t.sleeping.url : t.wc.getURL());
+  const items = [];
+  if (!origin) items.push({ label: "이 페이지는 사이트 권한이 없습니다", enabled: false });
+  else {
+    const secure = origin.startsWith("https:");
+    items.push({ label: (secure ? "🔒 보안 연결 · " : "⚠ 안전하지 않은 연결 · ") + sitePerms.hostOf(origin), enabled: false }, { type: "separator" });
+    for (const [kind, k] of Object.entries(sitePerms.KINDS)) {
+      const cur = sitePerms.get(origin, kind) || "ask";
+      const dflt = kind === "notifications" && sitePerms.notifyDefault() === "block" ? "차단(기본)" : "묻기(기본)";
+      items.push({ label: `${k.name}: ${cur === "allow" ? "허용" : cur === "block" ? "차단" : dflt}`, submenu: [
+        { label: "허용", type: "radio", checked: cur === "allow", click: () => { sitePerms.set(origin, kind, "allow"); t.wc.reload(); } },
+        { label: "차단", type: "radio", checked: cur === "block", click: () => { sitePerms.set(origin, kind, "block"); t.wc.reload(); } },
+        { label: dflt, type: "radio", checked: cur === "ask", click: () => { sitePerms.set(origin, kind, null); t.wc.reload(); } },
+      ] });
+    }
+  }
+  items.push({ type: "separator" }, { label: "사이트 설정 모두 보기...", click: () => openInternal(info, "settings") });
+  Menu.buildFromTemplate(items).popup({ window: info.win, x: Math.round(x), y: Math.round(y) });
+});
+
 // ---------- 내부 화면용 기능 (browser://...) ----------
 ipcMain.on("internal:base", (e) => { e.returnValue = PAGES_BASE; });
 const fromInternal = (e) => { const u = e.senderFrame && e.senderFrame.url; return typeof u === "string" && u.startsWith(PAGES_BASE); };
@@ -1875,6 +1911,10 @@ function internal(name, fn) {
 }
 const confirmBox = async (e, message, detail, ok) => (await dialog.showMessageBox(winForSender(e.sender), { type: "question", buttons: [ok, "취소"], defaultId: 1, cancelId: 1, noLink: true, message, detail })).response === 0;
 internal("favicons", () => loadFavicons());
+internal("perms", () => sitePerms.list());
+internal("permSet", (_e, origin, kind, value) => { if (sitePerms.KINDS[kind] && /^https?:\/\//.test(origin)) sitePerms.set(origin, kind, value); return sitePerms.list(); });
+internal("permRemove", (_e, origin) => { for (const k of Object.keys(sitePerms.KINDS)) sitePerms.set(origin, k, null); return sitePerms.list(); });
+internal("notifyDefault", (_e, v) => { if (v === "ask" || v === "block") savePrefs({ ...loadPrefs(), notifyDefault: v }); return sitePerms.notifyDefault(); });
 internal("topSites", () => {
   const hidden = new Set(loadPrefs().hiddenTopSites || []), seen = new Set(), out = [];
   const now = Date.now();
@@ -2130,6 +2170,8 @@ if (!app.requestSingleInstanceLock()) {
   // 이미 켜져 있을 때 아이콘을 또 누르면 새 창을 연다 (Claude 연결이 실행한 경우는 창을 더 열지 않음)
   app.on("second-instance", (_e, argv) => { if (!argv.includes("--from-claude")) createWindow(); });
   app.whenReady().then(() => {
+    if (process.platform === "win32") app.setAppUserModelId("com.naver-claude-browser"); // 윈도우 알림(토스트)이 이 브라우저 이름으로 뜨게
+    try { sitePerms.install(); } catch (e) { logger.log("ERROR", "사이트 권한 기능을 켜지 못함:", e.message); }
     installShoppingRoute();
     installDownloads();
     // 직원 PC: 앱 폴더에 넣어 둔 회사 공용 키 파일(naver-api-key.json)이 있으면 등록
