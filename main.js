@@ -511,6 +511,19 @@ function showWorkWindow(info, notice) {
   if (notice) sendTo(info, "ui:notice", notice);
   updateTray();
 }
+// 주소창 옆 'AI 작업 중 · 보기' 버튼: 그 AI가 일하는 탭(숨은 작업 창이면 그 창)을 앞으로
+ipcMain.on("ai:show-work", (_e, tabId) => {
+  const t = tabMap.get(tabId), info = t && wins.get(t.winId);
+  if (!info) return;
+  if (info.claudeWork) showWorkWindow(info);
+  else { if (info.win.isMinimized()) info.win.restore(); info.win.show(); info.win.focus(); }
+  activateTab(info, tabId, { focus: "none" });
+});
+ipcMain.on("ai:work-menu", (e, items, x, y) => {
+  const win = BrowserWindow.fromWebContents(e.sender); if (!win || !Array.isArray(items)) return;
+  Menu.buildFromTemplate(items.slice(0, 12).map((it) => ({ label: String(it.label).slice(0, 80) + "  — 보기", click: () => ipcMain.emit("ai:show-work", null, it.tabId) })))
+    .popup({ window: win, x: Math.round(x), y: Math.round(y) });
+});
 driver.setOnNeedUser((tabId, why) => { const t = tabMap.get(tabId), info = t && wins.get(t.winId); if (info && info.claudeWork) showWorkWindow(info, why); });
 let tray = null, trayIcons = null;
 function updateTray() {

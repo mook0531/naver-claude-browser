@@ -270,3 +270,18 @@ body.html-full #tabbar, body.html-full #toolbar, body.html-full #bookmarks, body
 .tab.sleeping .fav { filter: grayscale(1); opacity: .55; }
 .tab.sleeping .title { color: #80868b; }
 .tab.sleeping:not(.pinned):not(.active)::before { content: "💤"; position: absolute; left: 22px; top: 4px; font-size: 9px; }
+
+/* 주소창 옆 'AI 작업 중 · 👁 보기' */
+#ai-work { display: inline-flex; align-items: center; gap: 6px; height: 28px; max-width: 360px; padding: 0 4px 0 10px; margin: 0 4px; border: 0; border-radius: 14px; background: var(--wc, #03c75a); color: #fff; font: 600 12px system-ui, sans-serif; cursor: pointer; white-space: nowrap; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+#ai-work[hidden] { display: none; }
+#ai-work.busy { animation: awglow 1.6s ease-in-out infinite; }
+#ai-work.done { background: #5f6368; }
+#ai-work .aw-dot { width: 8px; height: 8px; border-radius: 50%; background: #fff; animation: awdot 1.2s infinite; flex: none; }
+#ai-work.done .aw-dot { width: auto; height: auto; background: none; animation: none; }
+#ai-work .aw-txt { overflow: hidden; text-overflow: ellipsis; }
+#ai-work .aw-eye { background: rgba(255,255,255,.25); border-radius: 11px; padding: 3px 8px; flex: none; }
+#ai-work:hover .aw-eye { background: rgba(255,255,255,.45); }
+@keyframes awglow { 0%, 100% { box-shadow: 0 0 0 0 rgba(3,199,90,.0), 0 1px 4px rgba(0,0,0,.25); } 50% { box-shadow: 0 0 0 4px rgba(3,199,90,.25), 0 1px 4px rgba(0,0,0,.25); } }
+.aw-pop { position: fixed; z-index: 1000; background: #fff; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.25); padding: 4px; display: flex; flex-direction: column; min-width: 260px; }
+.aw-pop button { text-align: left; border: 0; background: none; padding: 8px 10px; border-radius: 6px; font: 13px system-ui, sans-serif; cursor: pointer; }
+.aw-pop button:hover { background: #f1f3f4; }

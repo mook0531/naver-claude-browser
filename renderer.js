@@ -739,7 +739,45 @@ window.api.onMcpActivity((label) => {
 // ---------- AI 앱이 브라우저로 일할 때: 대화창에 대화하듯 "작업 중" 말풍선 ----------
 const talks = new Map(); // sid → { el, list, lines, timer, n }
 const AI_ICON = { Claude: ["✳", "#d97757"], ChatGPT: ["G", "#10a37f"], Antigravity: ["A", "#4285f4"] };
-window.api.onAiTalk(({ sid, who, say }) => {
+// 주소창 옆 큰 버튼: 'AI 작업 중 · 지금 하는 일 · 👁 보기' (AI가 숨은 창에서 일해도 여기서 바로 찾기)
+const workers = new Map(); // sid → { who, say, tabId, at, done }
+function renderAiWork() {
+  const b = $("ai-work"), now = Date.now();
+  for (const [k, w] of workers) if (w.done && now - w.at > 60000) workers.delete(k); // 끝나고 1분 지나면 없앰
+  const list = [...workers.values()].sort((a, b) => (a.done - b.done) || (b.at - a.at));
+  if (!list.length) { b.hidden = true; return; }
+  const top = list[0], name = (w) => (w.who.no ? `${w.who.client} ${w.who.no}` : w.who.client);
+  const busy = list.filter((w) => !w.done).length;
+  b.hidden = false;
+  b.className = busy ? "busy" : "done";
+  b.style.setProperty("--wc", (AI_ICON[top.who.client] || [, "#03c75a"])[1]);
+  b.innerHTML = "";
+  const dot = document.createElement("span"); dot.className = "aw-dot"; dot.textContent = busy ? "" : "✓";
+  const txt = document.createElement("span"); txt.className = "aw-txt";
+  txt.textContent = busy ? `${name(top)} 작업 중${top.say ? " · " + top.say : ""}${busy > 1 ? ` 외 ${busy - 1}` : ""}` : `${name(top)} 작업 끝`;
+  const eye = document.createElement("span"); eye.className = "aw-eye"; eye.textContent = "👁 보기";
+  b.append(dot, txt, eye);
+  b.title = list.map((w) => `${w.done ? "✓" : "●"} ${name(w)}: ${w.done ? "작업 끝" : w.say || "작업 중"}`).join("\n") + "\n\n누르면 AI가 일하는 화면을 엽니다" + (list.length > 1 ? " (여럿이면 골라서)" : "");
+  b._list = list;
+}
+$("ai-work").onclick = (ev) => {
+  const list = $("ai-work")._list || [];
+  if (list.length <= 1) { if (list[0]) window.api.showAiWork(list[0].tabId); return; }
+  // 여럿이면 고르는 메뉴
+  const r = $("ai-work").getBoundingClientRect();
+  window.api.aiWorkMenu(list.map((w) => ({ tabId: w.tabId, label: `${w.done ? "✓" : "●"} ${w.who.no ? w.who.client + " " + w.who.no : w.who.client} · ${w.done ? "작업 끝" : w.say || "작업 중"}` })), r.left, r.bottom + 4);
+};
+setInterval(renderAiWork, 15000);
+window.api.onAiTalk(({ sid, who, say, tabId }) => {
+  if (sid) {
+    const w = workers.get(String(sid)) || { who, say: "", tabId, at: 0, done: false };
+    w.who = who; if (tabId) w.tabId = tabId;
+    if (say) { w.say = say; w.done = false; clearTimeout(w.t); }
+    else { clearTimeout(w.t); w.t = setTimeout(() => { w.done = true; w.at = Date.now(); renderAiWork(); }, 6000); }
+    w.at = Date.now();
+    workers.set(String(sid), w);
+    renderAiWork();
+  }
   if (!sid) return;
   const key = String(sid);
   let t = talks.get(key);
