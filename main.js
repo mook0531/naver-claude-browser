@@ -2198,16 +2198,14 @@ if (!app.requestSingleInstanceLock()) {
       userDataDir: app.getPath("userData"),
       // "Claude가 조작 중" 표시는 그 대화가 작업하는 창에만
       onActivity: (label, tabId, meta) => {
-        if (meta) { // 대화창에 "작업 중" 말풍선 (모든 창)
-          const msg = { sid: meta.sid, who: meta.who, say: label ? meta.say : null, tabId };
-          for (const w of allWins()) sendTo(w, "ai:talk", msg);
-        }
+        // AI 작업 표시(말풍선·'작업 중' 버튼·안내 막대)는 그 AI가 일하는 창에만 (다른 창에는 표시하지 않음)
+        const ownTab = tabId && tabMap.get(tabId);
+        const target = (ownTab && wins.get(ownTab.winId)) || (tabMap.get(globalActive) && wins.get(tabMap.get(globalActive).winId)) || null;
+        if (meta && target) sendTo(target, "ai:talk", { sid: meta.sid, who: meta.who, say: label ? meta.say : null, tabId });
         if (tabId) { const tt = tabMap.get(tabId); if (tt && !tt.wc.isDestroyed() && !tt.noThrottleSet) { tt.wc.setBackgroundThrottling(false); tt.noThrottleSet = true; } } // AI 작업 탭은 뒤에 있어도 느려지지 않게 (여러 AI 동시 작업)
         if (tabId) claudeTouched.set(tabId, Date.now()); // Claude가 조작 중인 탭에는 비밀번호를 자동으로 채우지 않는다
         if (tabId) { if (label) claudeWorking.set(tabId, label); else claudeWorking.delete(tabId); pushAllSoon(); }
-        const t = tabId && tabMap.get(tabId), info = t && wins.get(t.winId);
-        if (info) sendTo(info, "mcp:activity", label);
-        else for (const w of allWins()) sendTo(w, "mcp:activity", label);
+        if (target) sendTo(target, "mcp:activity", label);
       },
     });
   });
