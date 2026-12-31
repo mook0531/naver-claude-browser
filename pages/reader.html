@@ -1,0 +1,17 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; frame-src 'self' about:">
+<title>읽기 모드</title>
+<style>
+  html, body { margin: 0; height: 100%; background: var(--bg); font-family: "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif; }
+  body { --bg: #fbfaf7; --fg: #222; }
+  body.dark { --bg: #1f1f1f; --fg: #ddd; }
+  .bar { position: sticky; top: 0; display: flex; gap: 6px; align-items: center; justify-content: center; padding: 8px; background: var(--bg); border-bottom: 1px solid rgba(128,128,128,.25); color: var(--fg); z-index: 1; }
+  .bar button { border: 1px solid rgba(128,128,128,.4); background: transparent; color: var(--fg); border-radius: 14px; padding: 4px 12px; cursor: pointer; font: inherit; }
+  .bar a { color: #1a73e8; font-size: 13px; margin-left: 10px; }
+  iframe { display: block; width: 100%; border: 0; height: calc(100% - 46px); }
+  .none { padding: 60px; text-align: center; color: var(--fg); }
+</style></head><body>
+<div class="bar"><button id="smaller">가-</button><button id="bigger">가+</button><button id="theme">🌙 어둡게</button><a id="orig" href="#" target="_blank">원래 페이지</a></div>
+<div id="wrap"></div>
+<script src="common.js"></script><script src="reader.js"></script>
+</body></html>

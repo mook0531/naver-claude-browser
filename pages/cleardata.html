@@ -1,0 +1,25 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>인터넷 사용 기록 삭제</title><link rel="stylesheet" href="popup.css">
+<style>
+  .body { padding: 8px 18px; }
+  label.o { display: flex; gap: 10px; padding: 10px 0; align-items: flex-start; cursor: pointer; border-bottom: 1px solid #f1f3f4; }
+  label.o input { margin-top: 3px; }
+  label.o small { display: block; color: #5f6368; }
+  select { font: inherit; padding: 4px 8px; border: 1px solid #dadce0; border-radius: 6px; }
+  .foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid #eee; }
+  #msg { padding: 8px 18px; color: #137333; font-size: 13px; }
+</style></head><body>
+<div class="head"><b>🧹 인터넷 사용 기록 삭제</b><button class="x" id="close">✕</button></div>
+<div class="body">
+  <p>기간 <select id="range"><option value="1">지난 1시간</option><option value="24">지난 24시간</option><option value="168">지난 7일</option><option value="672">지난 4주</option><option value="all" selected>전체 기간</option></select></p>
+  <label class="o"><input type="checkbox" id="history" checked><span>방문 기록<small>주소창 자동완성에 쓰이는 기록. 북마크는 지워지지 않습니다.</small></span></label>
+  <label class="o"><input type="checkbox" id="downloads"><span>다운로드 기록<small>목록만 지웁니다. 내려받은 파일은 그대로 있습니다.</small></span></label>
+  <label class="o"><input type="checkbox" id="cache" checked><span>캐시된 이미지 및 파일<small>모든 기간. 페이지가 처음에는 조금 느리게 열릴 수 있습니다.</small></span></label>
+  <label class="o"><input type="checkbox" id="cookies"><span>쿠키 및 기타 사이트 데이터<small>⚠ 모든 기간. 네이버 등 대부분의 사이트에서 로그아웃됩니다.</small></span></label>
+  <p class="muted">저장된 비밀번호와 북마크는 지우지 않습니다.</p>
+</div>
+<div id="msg"></div>
+<div class="foot"><button class="btn" id="cancel">취소</button><button class="btn primary" id="go">인터넷 사용 기록 삭제</button></div>
+<script src="common.js"></script><script src="cleardata.js"></script>
+</body></html>

@@ -293,3 +293,7 @@ body.html-full #tabbar, body.html-full #toolbar, body.html-full #bookmarks, body
 #pw-chip.live { background: #e6f4ea; border-color: #81c995; color: #137333; }
 #pw-chip.rec { background: #fce8e6; border-color: #f28b82; color: #c5221f; animation: pwblink 1.4s infinite; }
 @keyframes pwblink { 50% { opacity: .55; } }
+
+#tab-search { width: 28px; height: 28px; border: 0; background: transparent; border-radius: 50%; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; margin-right: 4px; flex: none; }
+#tab-search:hover { background: rgba(0,0,0,.08); }
+#tab-search svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }

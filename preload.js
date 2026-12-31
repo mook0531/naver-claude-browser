@@ -95,6 +95,7 @@ contextBridge.exposeInMainWorld("api", {
   pwState: () => ipcRenderer.invoke("pw:state"),
   onPwState: (cb) => ipcRenderer.on("pw:state", (_e, s) => cb(s)),
   pwChip: () => ipcRenderer.send("pw:chip"),
+  tabSearch: () => ipcRenderer.send("ui:tab-search"),
   siteMenu: (x, y) => ipcRenderer.send("site:menu", x, y),
   showAiWork: (tabId) => ipcRenderer.send("ai:show-work", tabId),
   onAiTalk: (cb) => ipcRenderer.on("ai:talk", (_e, m) => cb(m)),

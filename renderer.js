@@ -1163,3 +1163,5 @@ function renderPw(s) {
 }
 window.api.pwState().then(renderPw); window.api.onPwState(renderPw);
 $("pw-chip").addEventListener("click", () => window.api.pwChip());
+
+$("tab-search").addEventListener("click", () => window.api.tabSearch());

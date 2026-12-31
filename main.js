@@ -143,7 +143,7 @@ const HOME = "https://www.naver.com/";
 // ---------- 내부 화면 (크롬의 chrome://newtab, chrome://history 같은 것) ----------
 // 주소창에는 browser://이름 으로 보이고, 실제로는 앱 폴더 pages/이름.html 을 연다
 const PAGES_BASE = pathToFileURL(path.join(__dirname, "pages") + path.sep).href;
-const INTERNAL = ["newtab", "history", "downloads", "passwords", "skills", "extensions", "settings", "playwright"];
+const INTERNAL = ["newtab", "history", "downloads", "passwords", "skills", "extensions", "settings", "playwright", "tabsearch", "qr", "cleardata", "reader"];
 const NEWTAB = "browser://newtab";
 function realUrl(u) {
   const m = /^browser:\/\/([a-z]+)\/?(.*)$/i.exec(u || "");
@@ -750,7 +750,7 @@ function createTab(info, url = HOME, { activate = true, focus = "page", index, a
   for (const ev of ["page-title-updated", "did-navigate", "did-navigate-in-page", "did-start-loading", "did-stop-loading"]) {
     wc.on(ev, () => pushState(cur()));
   }
-  wc.on("did-navigate", () => { tabMap.get(id) && (tabMap.get(id).favicon = ""); askSavePassword(wc, cur().win); });
+  wc.on("did-navigate", () => { tabMap.get(id) && (tabMap.get(id).favicon = ""); askSavePassword(wc, cur().win); applyZoom(wc); });
   // 숨은 작업 창에서 로그인 화면이 나오면 사용자가 직접 로그인하도록 창을 보여 준다
   wc.on("did-navigate", (_e, u) => { if (cur().claudeWork && isLoginUrl(u)) showWorkWindow(cur(), "🔑 로그인이 필요합니다. 직접 로그인해 주세요 (Claude는 비밀번호를 입력하지 않습니다)."); });
   wc.on("did-navigate-in-page", (_e, _u, isMain) => { if (isMain) askSavePassword(wc, cur().win); });
@@ -918,6 +918,11 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
       click: (m) => savePrefs({ ...loadPrefs(), claudeNewTab: m.checked }) },
     { label: "방문 기록", accelerator: "CmdOrCtrl+H", click: cmd("history") },
     { label: "설정 · 알림·사이트 권한", click: () => openInternal(info, "settings") },
+    { label: "탭 검색", accelerator: "CmdOrCtrl+Shift+A", click: () => openTabSearch(info) },
+    { label: "읽기 모드 (광고·메뉴 없이 글만)", click: () => openReader(info) },
+    { label: "QR 코드로 이 페이지 휴대폰에서 열기", click: () => openQr(info) },
+    { label: "옆 탭에 ChatGPT Codex 열기", click: () => openCodexTab(info) },
+    { label: "인터넷 사용 기록 삭제...", accelerator: "CmdOrCtrl+Shift+Delete", click: () => openClearData(info) },
     { label: "Playwright 자동화" + (pwFeature.isOn() ? " (켜짐)" : ""), click: () => openInternal(info, "playwright") },
     { label: pwFeature.recording() ? "⏹ Playwright 녹화 중지" : "⏺ Playwright 동작 녹화 시작", click: () => recToggle(info) },
     { label: "다운로드", accelerator: "CmdOrCtrl+J", click: cmd("downloads") },
@@ -1431,6 +1436,8 @@ function shortcut(key) {
     else if (/^tab[1-9]$/.test(key)) { const n = Number(key.slice(3)); const tid = n === 9 ? info.order[info.order.length - 1] : info.order[n - 1]; if (tid) activateTab(info, tid); }
     else if (["back", "forward", "stop", "hardreload", "zoomin", "zoomout", "zoomreset", "print", "save", "source", "devtools", "find", "history", "downloads", "passwords", "fullscreen"].includes(key)) pageCommand(info, key);
     else if (key === "close") closeTab(info, info.activeTab);
+    else if (key === "tabsearch") openTabSearch(info);
+    else if (key === "cleardata") openClearData(info);
     else if (key === "next") cycleTab(info, 1);
     else if (key === "prev") cycleTab(info, -1);
     else if (key === "reload") { const wc = activeWc(info); if (wc) wc.reload(); }
@@ -1452,6 +1459,8 @@ function buildMenu() {
       { label: "인쇄...", accelerator: "CmdOrCtrl+P", click: shortcut("print") },
       { type: "separator" },
       { label: "방문 기록", accelerator: "CmdOrCtrl+H", click: shortcut("history") },
+      { label: "탭 검색", accelerator: "CmdOrCtrl+Shift+A", click: shortcut("tabsearch") },
+      { label: "인터넷 사용 기록 삭제...", accelerator: "CmdOrCtrl+Shift+Delete", click: shortcut("cleardata") },
       { label: "다운로드", accelerator: "CmdOrCtrl+J", click: shortcut("downloads") },
       { label: "비밀번호 관리자", click: shortcut("passwords") },
       { type: "separator" },
@@ -1543,6 +1552,7 @@ function zoomStep(wc, dir) {
   const z = wc.getZoomFactor();
   const n = dir === 0 ? 1 : dir > 0 ? (ZOOMS.find((x) => x > z + 0.001) || 5) : ([...ZOOMS].reverse().find((x) => x < z - 0.001) || 0.25);
   wc.setZoomFactor(n);
+  rememberZoom(wc, n);
   const id = tabIdOfWc(wc), t = id && tabMap.get(id);
   if (t) setTimeout(() => { for (const w of allWins()) pushState(w); }, 50); // 같은 사이트의 다른 탭도 같이 바뀜(크롬과 같음)
 }
@@ -1635,7 +1645,9 @@ function showContextMenu(info, wc, p, popupWin) {
       { label: "새로고침", click: () => wc.reload() });
     sep();
     items.push({ label: "다른 이름으로 저장...", click: () => savePageAs(info, wc) }, { label: "인쇄...", click: () => wc.print({}, () => {}) });
-    if (http(wc.getURL())) items.push({ label: "한국어로 번역", click: () => translatePage(info, wc) });
+    if (http(wc.getURL())) items.push({ label: "한국어로 번역", click: () => translatePage(info, wc) },
+      { label: "읽기 모드로 보기", click: () => openReader(info) },
+      { label: "QR 코드로 휴대폰에서 열기", click: () => openQr(info) });
     items.push({ label: "화면 캡처", click: () => captureTab(info, wc) });
     if (http(wc.getURL())) items.push({ label: "크롬(기본 브라우저)에서 열기", click: () => shell.openExternal(wc.getURL()) });
     sep();
@@ -1921,6 +1933,128 @@ ipcMain.on("site:menu", (e, x, y) => {
   Menu.buildFromTemplate(items).popup({ window: info.win, x: Math.round(x), y: Math.round(y) });
 });
 
+// ---------- 크롬처럼: 사이트별 확대 기억 ----------
+const zoomPath = () => path.join(app.getPath("userData"), "site-zoom.json");
+let siteZoom = null;
+const zoomHost = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.host : null; } catch { return null; } };
+const loadZoom = () => { if (!siteZoom) { try { siteZoom = JSON.parse(fs.readFileSync(zoomPath(), "utf8")); } catch { siteZoom = {}; } } return siteZoom; };
+function rememberZoom(wc, f) {
+  const h = zoomHost(wc.getURL()); if (!h) return;
+  const z = loadZoom();
+  if (Math.abs(f - 1) < 0.001) delete z[h]; else z[h] = f;
+  try { fs.writeFileSync(zoomPath(), JSON.stringify(z)); } catch {}
+}
+function applyZoom(wc) {
+  const h = zoomHost(wc.getURL()); if (!h) return;
+  const f = loadZoom()[h];
+  if (f && Math.abs(wc.getZoomFactor() - f) > 0.001) wc.setZoomFactor(f);
+}
+
+// ---------- 크롬처럼: 작은 창(탭 검색·QR·사용 기록 삭제) ----------
+const popupCtx = new Map(); // 작은 창 webContents.id → { info, ... }
+function openPopupPage(info, name, ctx, { width = 460, height = 520, anchor = "center" } = {}) {
+  const pb = info.win.getBounds();
+  const x = anchor === "right" ? pb.x + pb.width - width - 16 : Math.round(pb.x + (pb.width - width) / 2);
+  const w = new BrowserWindow({ parent: info.win, width, height, x, y: pb.y + 80, frame: false, resizable: false, minimizable: false, maximizable: false, skipTaskbar: true, show: false, backgroundColor: "#ffffff",
+    webPreferences: { ...TAB_PREFS, plugins: false } });
+  popupCtx.set(w.webContents.id, { info, ...ctx, win: w });
+  w.webContents.on("destroyed", () => popupCtx.delete(w.webContents.id));
+  w.webContents.on("before-input-event", (_e, i) => { if (i.type === "keyDown" && i.key === "Escape") w.close(); });
+  w.on("blur", () => { if (!w.isDestroyed()) w.close(); });
+  w.loadURL(PAGES_BASE + name + ".html");
+  w.once("ready-to-show", () => w.show());
+  return w;
+}
+const popupOf = (e) => popupCtx.get(e.sender.id);
+
+// 탭 검색 (Ctrl+Shift+A): 모든 창의 열린 탭과 최근에 닫은 탭
+function openTabSearch(info) { openPopupPage(info, "tabsearch", {}, { width: 440, height: 520, anchor: "right" }); }
+internal("tsList", (e) => {
+  const me = popupOf(e) && popupOf(e).info;
+  const open = [];
+  for (const w of allWins()) {
+    if (w.claudeWork) continue;
+    for (const id of w.order) {
+      const t = tabMap.get(id); if (!t || t.wc.isDestroyed()) continue;
+      const url = t.sleeping ? t.sleeping.url : displayUrl(t.wc.getURL());
+      open.push({ id, title: (t.sleeping ? t.sleeping.title : t.wc.getTitle()) || url, url, favicon: t.favicon || "", win: w.no, here: w === me, active: w.activeTab === id, audible: !t.wc.isDestroyed() && t.wc.isCurrentlyAudible() });
+    }
+  }
+  const closed = closedTabs.slice(-10).reverse().map((c, i) => ({ i, title: c.title || c.url, url: c.url }));
+  return { open, closed };
+});
+internal("tsGo", (e, id) => {
+  const t = tabMap.get(id), info = t && wins.get(t.winId); if (!info) return;
+  if (info.win.isMinimized()) info.win.restore();
+  info.win.show(); info.win.focus(); activateTab(info, id);
+  const p = popupOf(e); if (p) p.win.close();
+});
+internal("tsClose", (_e, id) => { const t = tabMap.get(id), info = t && wins.get(t.winId); if (info) closeTab(info, id); return true; });
+internal("tsReopen", (e, i) => {
+  const p = popupOf(e); const idx = closedTabs.length - 1 - Number(i);
+  if (!p || idx < 0 || idx >= closedTabs.length) return;
+  const [c] = closedTabs.splice(idx, 1); closedTabs.push(c); reopenClosedTab(p.info); p.win.close();
+});
+
+// QR 코드: 지금 페이지 주소를 휴대폰 카메라로 찍어 열기
+function openQr(info) {
+  const t = tabMap.get(info.activeTab); const url = t && (t.sleeping ? t.sleeping.url : t.wc.getURL());
+  if (!url || !/^https?:/i.test(url)) return sendTo(info, "ui:notice", "웹사이트 탭에서 QR 코드를 만들 수 있습니다.");
+  openPopupPage(info, "qr", { url, title: t.wc.getTitle() }, { width: 340, height: 460, anchor: "right" });
+}
+internal("qrData", async (e) => {
+  const p = popupOf(e); if (!p) return null;
+  const dataUrl = await require("qrcode").toDataURL(p.url, { errorCorrectionLevel: "M", margin: 2, width: 260 });
+  return { url: p.url, title: p.title, dataUrl };
+});
+internal("qrSave", async (e) => {
+  const p = popupOf(e); if (!p) return;
+  const file = path.join(app.getPath("downloads"), `QR_${(p.title || "page").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 40)}.png`);
+  await require("qrcode").toFile(file, p.url, { errorCorrectionLevel: "M", margin: 2, width: 600 });
+  shell.showItemInFolder(file); return file;
+});
+internal("qrCopy", async (e) => { const p = popupOf(e); if (!p) return; clipboard.writeImage(nativeImage.createFromDataURL(await require("qrcode").toDataURL(p.url, { margin: 2, width: 600 }))); return true; });
+
+// 옆 탭에 ChatGPT Codex
+function openCodexTab(info) { createTab(info, "https://chatgpt.com/codex", { index: info.order.indexOf(info.activeTab) + 1 }); }
+
+// 인터넷 사용 기록 삭제 (크롬의 Ctrl+Shift+Delete)
+function openClearData(info) { openPopupPage(info, "cleardata", {}, { width: 460, height: 520 }); }
+internal("cdRun", async (e, o) => {
+  const p = popupOf(e); if (!p || !o) return null;
+  const since = o.range === "all" ? 0 : Date.now() - Number(o.range) * 3600 * 1000;
+  const done = [];
+  if (o.history) {
+    let n = 0; const hist = loadHistory(); for (const [u, h] of Object.entries(hist)) if (!since || (h.last || 0) >= since) { delete hist[u]; n++; }
+    saveHistorySoon(); done.push(`방문 기록 ${n}개`);
+  }
+  if (o.downloads) { downloads = loadDownloads().filter((d) => dlItems.has(d.id) || (since && (d.start || 0) < since)); saveDownloadsSoon(true); done.push("다운로드 기록"); }
+  if (o.cache) { await session.defaultSession.clearCache(); done.push("캐시된 이미지·파일"); }
+  if (o.cookies) { await session.defaultSession.clearStorageData({ storages: ["cookies", "localstorage", "indexdb", "serviceworkers", "cachestorage", "websql"] }); done.push("쿠키·사이트 데이터 (모든 기간)"); }
+  logger.log("INFO", "인터넷 사용 기록 삭제:", done.join(", "));
+  return done;
+});
+
+// 읽기 모드: 광고·메뉴를 빼고 본문만 깨끗하게 (Mozilla Readability)
+const readerCache = new Map(); // token → 결과
+let READABILITY_SRC = null;
+async function openReader(info) {
+  const t = tabMap.get(info.activeTab); const wc = t && t.wc;
+  if (!wc || wc.isDestroyed() || !/^https?:/i.test(wc.getURL())) return sendTo(info, "ui:notice", "웹사이트 탭에서 읽기 모드를 쓸 수 있습니다.");
+  if (!READABILITY_SRC) READABILITY_SRC = fs.readFileSync(require.resolve("@mozilla/readability/Readability.js"), "utf8");
+  const code = `(() => { ${READABILITY_SRC}\n; try { const r = new Readability(document.cloneNode(true), { charThreshold: 300 }).parse(); return r && { title: r.title, byline: r.byline, siteName: r.siteName, content: r.content, length: r.length }; } catch (e) { return null; } })()`;
+  // 네이버 블로그처럼 본문이 안쪽 화면(iframe)에 있으면 그 안에서도 찾아 가장 긴 것을 쓴다
+  const frames = [wc.mainFrame, ...wc.mainFrame.framesInSubtree.filter((f) => f !== wc.mainFrame && /^https?:/i.test(f.url))].slice(0, 8);
+  let best = null;
+  for (const f of frames) { try { const r = await f.executeJavaScript(code); if (r && r.content && (!best || r.length > best.length)) best = r; } catch {} }
+  if (!best || best.length < 200) return sendTo(info, "ui:notice", "이 페이지에서는 읽을 본문을 찾지 못했습니다.");
+  const token = Math.random().toString(36).slice(2);
+  readerCache.set(token, { ...best, url: wc.getURL() });
+  if (readerCache.size > 20) readerCache.delete(readerCache.keys().next().value);
+  createTab(info, "browser://reader?" + token, { index: info.order.indexOf(info.activeTab) + 1 });
+}
+internal("readerGet", (e) => { const u = e.senderFrame.url; const token = u.split("?")[1] || ""; return readerCache.get(token) || null; });
+
 // ---------- Playwright: 녹화·상태 ----------
 function recToggle(info) {
   if (pwFeature.recording()) {
@@ -1936,6 +2070,7 @@ function recToggle(info) {
 ipcMain.handle("rec:is", (e) => pwFeature.recWc() === e.sender);
 ipcMain.on("rec:event", (e, ev) => pwFeature.recEvent(e, ev));
 ipcMain.handle("pw:state", () => pwFeature.state());
+ipcMain.on("ui:tab-search", (e) => { const info = winOf(e.sender); if (info) openTabSearch(info); });
 ipcMain.on("pw:chip", (e) => { const info = winOf(e.sender); if (!info) return; if (pwFeature.recording()) recToggle(info); else openInternal(info, "playwright"); });
 internal("plStatus", () => pwFeature.status());
 internal("plSnippets", () => pwFeature.snippets());
