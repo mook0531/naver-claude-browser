@@ -75,7 +75,7 @@ async function ensureApp() {
           // 브라우저 앱 폴더: 이 파일 옆, 아니면 앱이 마지막으로 기록한 위치 (Claude 확장 프로그램으로 설치된 경우)
           const appDir = [__dirname, info && info.appDir].find((d) => d && fs.existsSync(path.join(d, "node_modules", "electron", "path.txt")));
           if (!appDir) throw new Error("네이버 + Claude 브라우저 앱을 찾지 못했습니다. 앱 폴더의 '실행(Windows).bat'으로 앱을 한 번 실행해 주세요.");
-          const electron = require(path.join(appDir, "node_modules", "electron")); // electron 실행 파일 경로
+          const electron = nbExe(appDir, require(path.join(appDir, "node_modules", "electron"))); // 실행 파일 경로
           // --from-claude: 이미 켜져 있으면 새 창을 더 열지 않도록 표시
           const child = spawn(electron, [appDir, "--from-claude"], { detached: true, stdio: "ignore", windowsHide: false });
           child.unref();
@@ -96,6 +96,10 @@ async function ensureApp() {
   return launching;
 }
 
+// N브라우저 실행 파일(NBrowser.exe: 이름·주황 아이콘을 넣은 복사본)이 지금 엔진 버전과 맞으면 그것을, 아니면 electron 실행 파일을 쓴다
+const nbExe = (appDir, fallback) => { try { const d = path.join(appDir, "node_modules", "electron", "dist");
+  if (process.platform === "win32" && fs.existsSync(path.join(d, "NBrowser.exe")) && fs.readFileSync(path.join(d, "NBrowser.stamp"), "utf8").split("|")[0] === fs.readFileSync(path.join(d, "version"), "utf8").trim()) return path.join(d, "NBrowser.exe");
+} catch {} return fallback; };
 async function forward(message) {
   let info = await ensureApp();
   const send = () => fetch(`http://127.0.0.1:${info.port}/mcp`, {

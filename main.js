@@ -1,5 +1,8 @@
 // 메인 프로세스: 창 생성, API 키 보관, Claude 호출
-const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, screen, dialog, Menu, MenuItem, shell, clipboard, webContents, net, Tray, nativeImage, Notification } = require("electron");
+const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, screen, dialog, Menu, MenuItem, shell, clipboard, webContents, net, Tray, nativeImage, Notification, nativeTheme } = require("electron");
+// 이름: N브라우저 (작업 관리자·알림·창 제목). 저장 폴더(userData)는 예전 그대로 둔다 (북마크·비밀번호·기록 유지)
+// (맥은 저장된 비밀번호·키의 열쇠가 앱 이름에 묶여 있어 이름을 바꾸지 않는다)
+if (process.platform === "win32") { const ud = app.getPath("userData"); app.setName("N브라우저"); app.setPath("userData", ud); }
 const { createUpdater } = require("./updater");
 let setupExtensions = null; // 부품 설치가 덜 됐어도 브라우저는 켜지게
 try { ({ setupExtensions } = require("./extensions")); } catch (e) { console.error("확장 프로그램 기능을 불러오지 못함:", e.message); }
@@ -145,7 +148,7 @@ const HOME = "https://www.naver.com/";
 // ---------- 내부 화면 (크롬의 chrome://newtab, chrome://history 같은 것) ----------
 // 주소창에는 browser://이름 으로 보이고, 실제로는 앱 폴더 pages/이름.html 을 연다
 const PAGES_BASE = pathToFileURL(path.join(__dirname, "pages") + path.sep).href;
-const INTERNAL = ["newtab", "history", "downloads", "passwords", "skills", "extensions", "settings", "playwright", "tabsearch", "qr", "cleardata", "reader", "ailog", "aiboard"];
+const INTERNAL = ["newtab", "history", "downloads", "passwords", "skills", "extensions", "settings", "playwright", "tabsearch", "qr", "cleardata", "reader", "ailog", "aiboard", "readinglist"];
 const NEWTAB = "browser://newtab";
 function realUrl(u) {
   const m = /^browser:\/\/([a-z]+)\/?(.*)$/i.exec(u || "");
@@ -201,7 +204,7 @@ function createWindow(url, { background = false, adoptTab = null, at = null, hid
     width: sb ? sb.width : width,
     height: sb ? sb.height : wa.height - shift,
     show: !background && !hidden, // Claude가 여는 창은 사용자의 작업을 가로채지 않게 포커스 없이 띄운다
-    title: incognito ? "시크릿 창 · 네이버 + Claude 브라우저" : "네이버 + Claude 브라우저",
+    title: incognito ? "시크릿 창 · N브라우저" : "N브라우저",
     ...(incognito ? { backgroundColor: "#35363a" } : {}),
     autoHideMenuBar: true, // 메뉴 막대는 숨기고(Alt로 표시) 단축키만 사용
     icon: path.join(__dirname, "assets", process.platform === "win32" ? "icon.ico" : "icon.png"),
@@ -592,7 +595,7 @@ function updateTray() {
   const working = items.filter((i) => i.doing && !(i.owner && i.owner.paused));
   const paused = items.some((i) => i.owner && i.owner.paused);
   tray.setImage(working.length ? trayIcons["tray-working"] : paused ? trayIcons["tray-paused"] : trayIcons.tray);
-  tray.setToolTip("네이버 + Claude 브라우저\n" + (working.length ? "🤖 AI 작업 중: " + working.map((i) => i.doing).join(", ") : items.length ? `AI 작업 창 ${items.length}개 (대기 중)` : "AI 작업 없음"));
+  tray.setToolTip("N브라우저\n" + (working.length ? "🤖 AI 작업 중: " + working.map((i) => i.doing).join(", ") : items.length ? `AI 작업 창 ${items.length}개 (대기 중)` : "AI 작업 없음"));
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: working.length ? `🤖 AI 작업 중 (${working.length})` : "AI 작업 없음", enabled: false },
     ...items.map((i) => ({ label: (i.w.win.isVisible() ? "👁 " : "🙈 ") + i.label + "  — 보기", click: () => showWorkWindow(i.w) })),
@@ -957,6 +960,12 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
     { label: "탭 검색", accelerator: "CmdOrCtrl+Shift+A", click: () => openTabSearch(info) },
     { label: "읽기 모드 (광고·메뉴 없이 글만)", click: () => openReader(info) },
     { label: "QR 코드로 이 페이지 휴대폰에서 열기", click: () => openQr(info) },
+    { label: "읽기 목록", submenu: [
+      { label: "이 페이지를 읽기 목록에 추가 (나중에 읽기)", enabled: !!(wc && /^https?:/i.test(wc.getURL())), click: () => readingAdd(info, wc.getURL(), wc.getTitle()) },
+      { label: `읽기 목록 보기 (안 읽은 글 ${readingList().filter((x) => !x.read).length}개)`, click: () => openInternal(info, "readinglist") },
+    ] },
+    { label: `화면 테마: ${({ system: "윈도우 설정 따라", light: "밝게", dark: "어둡게" })[themePref()]}`, submenu: [["system", "윈도우 설정 따라"], ["light", "밝게"], ["dark", "어둡게 (네이버 등 지원하는 사이트도 어둡게)"]]
+      .map(([id, label]) => ({ label, type: "radio", checked: themePref() === id, click: () => { savePrefs({ ...loadPrefs(), theme: id }); applyTheme(); } })) },
     { label: "옆 탭에 ChatGPT Codex 열기", click: () => openCodexTab(info) },
     { label: "인터넷 사용 기록 삭제...", accelerator: "CmdOrCtrl+Shift+Delete", click: () => openClearData(info) },
     { label: "Playwright 자동화" + (pwFeature.isOn() ? " (켜짐)" : ""), click: () => openInternal(info, "playwright") },
@@ -1752,6 +1761,7 @@ function showContextMenu(info, wc, p, popupWin) {
     sep();
     items.push({ label: "다른 이름으로 링크 저장...", click: () => { saveAsNext.add(p.linkURL); wc.downloadURL(p.linkURL); } });
     items.push({ label: "링크 주소 복사", click: () => clipboard.writeText(p.linkURL) });
+    if (!info.incognito) items.push({ label: "링크를 읽기 목록에 추가 (나중에 읽기)", click: () => readingAdd(info, p.linkURL, (p.linkText || "").trim()) });
     sep();
   }
   if (p.mediaType === "image" && p.srcURL) {
@@ -2178,6 +2188,38 @@ internal("aiLogSaveSkill", (_e, name, description, steps) => {
   return r;
 });
 
+// ---------- 크롬처럼: 읽기 목록 (나중에 읽을 글 모아 두기) ----------
+const readingPath = () => path.join(app.getPath("userData"), "reading-list.json");
+let reading = null;
+const readingList = () => { if (!reading) { try { reading = JSON.parse(fs.readFileSync(readingPath(), "utf8")); } catch { reading = []; } } return reading; };
+const readingSave = () => { try { fs.writeFileSync(readingPath(), JSON.stringify(readingList().slice(0, 500))); } catch {}
+  for (const w of webContents.getAllWebContents()) if (!w.isDestroyed() && w.getURL().startsWith(PAGES_BASE + "readinglist.html")) w.send("internal:reading", readingList()); };
+function readingAdd(info, url, title) {
+  if (!/^https?:/i.test(url || "")) return;
+  const L = readingList(), old = L.find((x) => x.url === url);
+  if (old) { old.read = false; old.added = Date.now(); if (title) old.title = title; L.splice(L.indexOf(old), 1); L.unshift(old); }
+  else L.unshift({ url, title: String(title || "").slice(0, 200) || hostOfUrl(url), added: Date.now(), read: false });
+  readingSave();
+  if (info) sendTo(info, "ui:notice", "📚 읽기 목록에 추가했습니다 · ⋮ → 읽기 목록에서 보기");
+}
+const hostOfUrl = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
+internal("readingList", () => readingList());
+internal("readingSet", (_e, url, read) => { const x = readingList().find((r) => r.url === url); if (x) { x.read = !!read; readingSave(); } return true; });
+internal("readingRemove", (_e, url) => { reading = readingList().filter((r) => r.url !== url); readingSave(); return true; });
+internal("readingOpen", (e, url) => {
+  const x = readingList().find((r) => r.url === url); if (x) { x.read = true; readingSave(); }
+  const id = tabIdOfWc(e.sender), t = id && tabMap.get(id);
+  if (t && /^https?:/i.test(url)) t.wc.loadURL(url).catch(() => {});
+});
+// ---------- 크롬처럼: 화면 테마 (윈도우 설정 따라 / 밝게 / 어둡게) ----------
+const themePref = () => (["system", "light", "dark"].includes(loadPrefs().theme) ? loadPrefs().theme : "system");
+function applyTheme() {
+  nativeTheme.themeSource = themePref(); // 사이트의 '어두운 화면' 지원(prefers-color-scheme)도 이걸 따른다
+  for (const w of allWins()) sendTo(w, "ui:theme", nativeTheme.shouldUseDarkColors);
+}
+nativeTheme.on("updated", () => { for (const w of allWins()) sendTo(w, "ui:theme", nativeTheme.shouldUseDarkColors); });
+ipcMain.handle("ui:theme-get", () => nativeTheme.shouldUseDarkColors);
+
 internal("searchUrl", (_e, q) => naverSearchUrl(String(q || "").slice(0, 2000)));
 internal("aiLogList", () => loadAiLog().slice(-1500));
 internal("aiLogClear", async (e) => { if (!(await confirmBox(e, "AI 작업 기록을 모두 지울까요?", "어느 AI가 언제 무엇을 했는지의 기록입니다.", "지우기"))) return false; aiLog = []; try { fs.writeFileSync(aiLogPath(), "[]"); } catch {} return true; });
@@ -2518,9 +2560,27 @@ function openAppSetup(app, win) {
   shell.openPath(file);
 }
 ipcMain.on("app:setup", (e, app) => openAppSetup(app, BrowserWindow.fromWebContents(e.sender)));
+// ---------- N브라우저: 작업 관리자용 실행 파일(NBrowser.exe) 만들기 + 바탕화면 바로가기를 새 이름·아이콘으로 ----------
+async function brandAndShortcuts() {
+  const brand = require("./brand");
+  const exe = await brand.make(__dirname, logger);
+  if (!exe) return;
+  const desk = app.getPath("desktop"), progs = path.join(process.env.APPDATA || "", "Microsoft", "Windows", "Start Menu", "Programs");
+  const has = (n) => [desk, progs].some((d) => fs.existsSync(path.join(d, n + ".lnk")));
+  const prefs = loadPrefs();
+  // 예전 이름의 바로가기가 있거나, 새 이름 바로가기를 아직 새 실행 파일로 맞추지 않았으면 다시 만든다 (바로가기가 없던 PC에는 만들지 않음)
+  if (!(has("네이버 Claude 브라우저") || (has("N브라우저") && prefs.brandLnk !== exe))) return;
+  require("child_process").execFile(process.execPath, [path.join(__dirname, "create-shortcut.js")], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, timeout: 60000 }, (err, out) => {
+    if (err) return logger.log("WARN", "바로가기 바꾸기 실패:", err.message);
+    savePrefs({ ...loadPrefs(), brandLnk: exe });
+    logger.log("INFO", "바로가기를 N브라우저로 바꿈:", String(out).trim().split("\n").slice(0, 3).join(" / "));
+    for (const w of allWins()) sendTo(w, "ui:notice", "🟠 이름이 'N브라우저'(주황 아이콘)로 바뀌었습니다. 바탕화면 아이콘으로 다시 켜면 작업 관리자에도 'N브라우저'로 보입니다.");
+  });
+}
+
 // ---------- Ego Lite처럼: 대화창에서 '브라우저 일 시키기' ----------
 const AGENT_SYSTEM = [
-  "너는 사용자의 '네이버 + Claude 브라우저'를 naver-browser 도구로 직접 조작해서, 사용자가 시킨 일을 실제로 끝까지 해내는 비서다.",
+  "너는 사용자의 'N브라우저'(네이버 + Claude 브라우저)를 naver-browser 도구로 직접 조작해서, 사용자가 시킨 일을 실제로 끝까지 해내는 비서다.",
   "- 사용자가 보고 있는 탭은 건드리지 말고 새 탭에서 시작한다 (도구가 알아서 너의 작업 탭을 만든다).",
   "- 빠르게: 여러 동작은 run_steps로 묶고, 긴 페이지는 get_page_text의 contains로 필요한 부분만 읽는다.",
   "- 결제·충전·송금, 비밀번호 입력, 광고 설정 변경, 글 올리기·삭제처럼 되돌리기 어려운 일은 하지 말고, 그 직전에 멈춰 사용자에게 넘긴다. 로그인이 필요하면 사용자에게 로그인해 달라고 한다.",
@@ -2635,7 +2695,9 @@ if (!app.requestSingleInstanceLock()) {
   // 이미 켜져 있을 때 아이콘을 또 누르면 새 창을 연다 (Claude 연결이 실행한 경우는 창을 더 열지 않음)
   app.on("second-instance", (_e, argv) => { if (!argv.includes("--from-claude")) createWindow(); });
   app.whenReady().then(() => {
+    try { applyTheme(); } catch {}
     if (process.platform === "win32") app.setAppUserModelId("com.naver-claude-browser"); // 윈도우 알림(토스트)이 이 브라우저 이름으로 뜨게
+    if (process.platform === "win32") setTimeout(() => brandAndShortcuts().catch((e) => logger.log("WARN", "N브라우저 준비 실패:", e.message)), 8000);
     try { pwFeature.start(); } catch (e) { logger.log("ERROR", "Playwright 통로를 열지 못함:", e.message); }
     try { sitePerms.install(); } catch (e) { logger.log("ERROR", "사이트 권한 기능을 켜지 못함:", e.message); }
     installShoppingRoute();

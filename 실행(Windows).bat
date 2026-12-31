@@ -19,9 +19,12 @@ if not exist "node_modules\electron\dist\electron.exe" call node scripts\install
 if not exist "node_modules\electron\dist\electron.exe" goto noelectron
 
 :run
-echo Starting Naver + Claude Browser...
+echo Starting N Browser...
+rem Use NBrowser.exe (shows as "N-Browser" with the orange icon in Task Manager) when it is ready, else electron.exe.
+set "NBEXE=node_modules\electron\dist\electron.exe"
+for /f "delims=" %%i in ('node scripts\launch-exe.js') do set "NBEXE=%%i"
 rem Open the browser without keeping this console window (engine logs are not shown).
-start "" "node_modules\electron\dist\electron.exe" .
+start "" "%NBEXE%" .
 exit /b 0
 
 :nonode

@@ -1,6 +1,6 @@
 {
   "name": "naver-claude-browser",
-  "version": "1.26.0",
+  "version": "1.27.0",
   "description": "네이버를 보면서 페이지 내용을 Claude에게 보내는 데스크톱 브라우저",
   "main": "main.js",
   "scripts": {
@@ -16,6 +16,7 @@
     "electron-chrome-web-store": "^0.13.0",
     "playwright-core": "1.57",
     "qrcode": "^1.5.4",
+    "rcedit": "^5.0.2",
     "ws": "^8.23.4",
     "zod": "^4.6.7"
   },

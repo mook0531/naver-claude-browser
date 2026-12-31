@@ -1,0 +1,15 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:">
+<title>읽기 목록</title><link rel="stylesheet" href="pages.css">
+<style>
+  .sec { font-size: 13px; font-weight: 600; color: #5f6368; padding: 16px 20px 6px; }
+  .row { cursor: pointer; } .row.read .t { color: #5f6368; }
+  .act { flex: none; display: flex; gap: 4px; visibility: hidden; } .row:hover .act { visibility: visible; }
+  .act button { border: 0; background: none; color: #1a73e8; cursor: pointer; font: inherit; font-size: 12px; padding: 4px 6px; border-radius: 4px; }
+  .act button:hover { background: #e8f0fe; }
+  .when { flex: none; color: #5f6368; font-size: 12px; width: 70px; text-align: right; }
+</style></head><body>
+<div class="top"><h1>📚 읽기 목록</h1><div class="search">🔍<input id="q" autocomplete="off" placeholder="읽기 목록 검색"></div></div>
+<main><div id="list"></div></main>
+<script src="common.js"></script><script src="readinglist.js"></script>
+</body></html>

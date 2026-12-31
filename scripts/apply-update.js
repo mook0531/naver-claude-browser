@@ -42,17 +42,21 @@ if (process.platform === "win32" && !VISIBLE && !process.env.NCB_NO_WINDOW) {
   } catch (e) { log("진행 창 실행 실패, 숨은 채로 진행:", e.message); }
 }
 
+// N브라우저 실행 파일(NBrowser.exe: 이름·주황 아이콘을 넣은 복사본)이 지금 엔진 버전과 맞으면 그것을, 아니면 electron 실행 파일을 쓴다
+const nbExe = (appDir, fallback) => { try { const d = path.join(appDir, "node_modules", "electron", "dist");
+  if (process.platform === "win32" && fs.existsSync(path.join(d, "NBrowser.exe")) && fs.readFileSync(path.join(d, "NBrowser.stamp"), "utf8").split("|")[0] === fs.readFileSync(path.join(d, "version"), "utf8").trim()) return path.join(d, "NBrowser.exe");
+} catch {} return fallback; };
 function relaunchBrowser() {
   if (relaunch !== "relaunch") return;
   try {
-    const electron = path.join(to, "node_modules", "electron", "dist", fs.readFileSync(path.join(to, "node_modules", "electron", "path.txt"), "utf8").trim());
+    const electron = nbExe(to, path.join(to, "node_modules", "electron", "dist", fs.readFileSync(path.join(to, "node_modules", "electron", "path.txt"), "utf8").trim()));
     spawn(electron, [to], { detached: true, stdio: "ignore", cwd: to }).unref();
     log("브라우저 다시 실행"); say("브라우저를 다시 켰습니다.");
   } catch (e) { log("다시 실행 실패:", e.message); say("브라우저를 다시 켜지 못했습니다. 바탕화면 아이콘으로 실행해 주세요."); }
 }
 
 (async () => {
-  say("네이버 + Claude 브라우저 업데이트 중입니다. 이 창은 끝나면 저절로 닫힙니다.\n");
+  say("N브라우저 업데이트 중입니다. 이 창은 끝나면 저절로 닫힙니다.\n");
   log("업데이트 시작:", from, "→", to);
   for (let i = 0; i < 240 && pid && alive(pid); i++) await sleep(250); // 최대 60초
   await sleep(800);

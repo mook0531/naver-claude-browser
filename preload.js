@@ -71,6 +71,8 @@ contextBridge.exposeInMainWorld("api", {
   nav: (op, arg) => ipcRenderer.send("nav", op, arg),
   suggest: (q) => ipcRenderer.invoke("suggest", q),
   searchEngine: () => ipcRenderer.invoke("search:engine"),
+  themeGet: () => ipcRenderer.invoke("ui:theme-get"),
+  onTheme: (cb) => ipcRenderer.on("ui:theme", (_e, dark) => cb(dark)),
   switchToTab: (id) => ipcRenderer.send("tabs:switch-to", id),
   overlay: (open) => ipcRenderer.invoke("ui:overlay", open),
   openExternal: (url) => ipcRenderer.send("open-external", url),
