@@ -2642,17 +2642,63 @@ async function brandAndShortcuts() {
     }
     return;
   }
-  const desk = app.getPath("desktop"), progs = path.join(process.env.APPDATA || "", "Microsoft", "Windows", "Start Menu", "Programs");
-  const has = (n) => [desk, progs].some((d) => fs.existsSync(path.join(d, n + ".lnk")));
-  const prefs = loadPrefs();
-  // 예전 이름의 바로가기가 있거나, 새 이름 바로가기를 아직 새 실행 파일로 맞추지 않았으면 다시 만든다 (바로가기가 없던 PC에는 만들지 않음)
-  if (!(has("네이버 Claude 브라우저") || has("N브라우저") || (has("NR브라우저") && prefs.brandLnk !== exe))) return;
-  require("child_process").execFile(process.execPath, [path.join(__dirname, "create-shortcut.js")], { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, timeout: 60000 }, (err, out) => {
-    if (err) return logger.log("WARN", "바로가기 바꾸기 실패:", err.message);
-    savePrefs({ ...loadPrefs(), brandLnk: exe });
-    logger.log("INFO", "바로가기를 NR브라우저로 바꿈:", String(out).trim().split("\n").slice(0, 3).join(" / "));
-    for (const w of allWins()) sendTo(w, "ui:notice", "🟠 바탕화면 아이콘을 'NR브라우저'(주황 아이콘)로 바꿨습니다. 브라우저를 껐다 켜면 작업 관리자·작업 표시줄에도 'NR브라우저'로 보입니다.");
-  });
+  fixShortcuts(exe);
+}
+// 이 브라우저를 여는 바로가기를 모두 찾아(이름이 무엇이든) NR브라우저 실행 파일·주황 아이콘으로 바꾼다.
+// 바탕화면(OneDrive·공용 포함), 시작 메뉴, 작업 표시줄 고정 아이콘(User Pinned\TaskBar)까지.
+// 작업 표시줄 고정 아이콘에는 창과 같은 앱 ID를 넣어, 켜진 창이 고정 아이콘 자리에 합쳐지게 한다.
+function fixShortcuts(exe) {
+  const appDir = __dirname, icon = path.join(appDir, "assets", "icon.ico");
+  const A = process.env.APPDATA || "", PD = process.env.PUBLIC ? path.join(process.env.PUBLIC, "Desktop") : "";
+  const ql = path.join(A, "Microsoft", "Internet Explorer", "Quick Launch");
+  const dirs = [
+    { dir: app.getPath("desktop"), rename: true }, { dir: PD, rename: true },
+    { dir: path.join(A, "Microsoft", "Windows", "Start Menu", "Programs"), rename: true },
+    { dir: path.join(ql, "User Pinned", "TaskBar"), rename: false }, { dir: path.join(ql, "User Pinned", "StartMenu"), rename: false }, { dir: ql, rename: false },
+  ];
+  const norm = (p) => String(p || "").replace(/\//g, "\\").toLowerCase();
+  const mine = (lnk) => {
+    const t = norm(lnk.target), d = norm(appDir), args = norm(lnk.args);
+    if (t.startsWith(d + "\\")) return true; // electron.exe·NRBrowser.exe·실행(Windows).bat 등 이 앱 폴더 안
+    if (/\\(cmd|electron)\.exe$/.test(t) && args.includes(d)) return true; // cmd /c "...\실행(Windows).bat" 같은 경우
+    return false;
+  };
+  const changed = [], failed = [];
+  let desktopHas = false;
+  for (const { dir, rename } of dirs) {
+    let files = [];
+    try { files = fs.readdirSync(dir).filter((f) => /\.lnk$/i.test(f)); } catch { continue; }
+    for (const f of files) {
+      const p = path.join(dir, f);
+      let lnk; try { lnk = shell.readShortcutLink(p); } catch { continue; }
+      if (!mine(lnk)) continue;
+      if (dir === app.getPath("desktop")) desktopHas = true;
+      const want = { target: exe, args: `"${appDir}"`, cwd: appDir, icon, iconIndex: 0, appUserModelId: "com.naver-claude-browser", description: "NR브라우저 · 네이버를 보면서 AI와 함께 쓰는 브라우저" };
+      const same = norm(lnk.target) === norm(exe) && norm(lnk.icon) === norm(icon) && lnk.appUserModelId === want.appUserModelId;
+      let dest = p;
+      if (rename && f !== "NR브라우저.lnk") { dest = path.join(dir, "NR브라우저.lnk"); if (fs.existsSync(dest) && dest !== p) { try { fs.unlinkSync(p); changed.push(dest); } catch {} continue; } }
+      if (same && dest === p) continue;
+      try {
+        if (!shell.writeShortcutLink(p, "replace", want)) throw new Error("쓰기 거부");
+        if (dest !== p) fs.renameSync(p, dest);
+        changed.push(dest);
+      } catch (e) { failed.push(f + ": " + e.message); }
+    }
+  }
+  // 바탕화면에 이 브라우저 바로가기가 하나도 없으면 새로 만든다
+  if (!desktopHas && !loadPrefs().brandDesk) { // (한 번만: 사용자가 일부러 지웠으면 다시 만들지 않음)
+    savePrefs({ ...loadPrefs(), brandDesk: true });
+    const p = path.join(app.getPath("desktop"), "NR브라우저.lnk");
+    try { if (shell.writeShortcutLink(p, "create", { target: exe, args: `"${appDir}"`, cwd: appDir, icon, iconIndex: 0, appUserModelId: "com.naver-claude-browser", description: "NR브라우저" })) changed.push(p); } catch (e) { failed.push("바탕화면 새로 만들기: " + e.message); }
+  }
+  logger.log("INFO", "바로가기 정리:", JSON.stringify({ changed, failed }));
+  if (changed.length) {
+    // 윈도우가 기억해 둔 예전 아이콘 그림을 새로 고침
+    try { require("child_process").execFile(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "ie4uinit.exe"), ["-show"], { windowsHide: true }, () => {}); } catch {}
+    const pinned = changed.some((c) => /User Pinned/i.test(c));
+    for (const w of allWins()) sendTo(w, "ui:notice", `🟠 바로가기 ${changed.length}개를 'NR브라우저'(주황 아이콘)로 바꿨습니다` + (pinned ? " (작업 표시줄 고정 아이콘 포함)" : "") + ". 아이콘 그림이 그대로면 컴퓨터를 한 번 다시 시작해 주세요.");
+  }
+  if (failed.length) for (const w of allWins()) sendTo(w, "ui:notice", "⚠ 바로가기 바꾸기 실패: " + failed.join(" / ").slice(0, 200));
 }
 
 // ---------- Ego Lite처럼: 대화창에서 '브라우저 일 시키기' ----------
