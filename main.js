@@ -1806,6 +1806,7 @@ function showContextMenu(info, wc, p, popupWin) {
     items.push({ label: "복사", role: "copy" });
     if (http(sel) || /^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(sel)) items.push({ label: `'${short}'(으)로 이동`, click: () => openTab(http(sel) ? sel : "https://" + sel, true) });
     else items.push({ label: `${ENGINES[engineId()][0]}에서 '${short}' 검색`, click: () => openTab(naverSearchUrl(sel), true) });
+    if (!info.incognito) items.push({ label: `🤖 AI에게 '${short}' 물어보기`, click: () => sendTo(info, "ui:ask-selection", sel.slice(0, 200)) });
     sep();
   }
   if (!items.length || (!p.linkURL && !p.isEditable && !p.selectionText && p.mediaType === "none")) {
@@ -2228,6 +2229,59 @@ internal("readingOpen", (e, url) => {
   const id = tabIdOfWc(e.sender), t = id && tabMap.get(id);
   if (t && /^https?:/i.test(url)) t.wc.loadURL(url).catch(() => {});
 });
+// ---------- Ego Lite처럼: 저장된 작업 예약 실행 (매일/평일 정해진 시각에 AI가 '브라우저 일 시키기'로 실행) ----------
+// 예약 정보는 skills.json의 각 작업에 { schedule: { time: "09:00", days: "daily"|"weekdays", on: true, last: "2026-12-31" } }
+const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+function skillsRaw() { try { const d = JSON.parse(fs.readFileSync(path.join(app.getPath("userData"), "skills.json"), "utf8")); return Array.isArray(d) ? d : []; } catch { return []; } }
+function skillsWrite(list) { fs.writeFileSync(path.join(app.getPath("userData"), "skills.json"), JSON.stringify(list, null, 2)); }
+internal("skillSchedule", (_e, name, sch) => {
+  const list = skillsRaw(), s = list.find((x) => x.name === name);
+  if (!s) return false;
+  if (!sch) delete s.schedule;
+  else {
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(sch.time || "")) throw new Error("시각은 09:30처럼 적어 주세요.");
+    const last = s.schedule && s.schedule.last;
+    // 오늘 이미 지난 시각으로 정하면 오늘은 건너뛴다 (정하자마자 갑자기 실행되지 않게)
+    const now = new Date(), [h, m] = sch.time.split(":").map(Number), passed = now.getHours() * 60 + now.getMinutes() >= h * 60 + m;
+    s.schedule = { time: sch.time, days: sch.days === "weekdays" ? "weekdays" : "daily", on: true, last: passed ? todayStr() : last || "" };
+  }
+  skillsWrite(list);
+  return true;
+});
+internal("skillRunNow", (_e, name) => runScheduled(name, true));
+const taskWaiting = new Map(); // 이름 → 다음에 다시 시도할 시각 (AI가 다른 대답 중이면 1분 뒤)
+function runScheduled(name, manual) {
+  const s = skillsRaw().find((x) => x.name === name);
+  if (!s) return false;
+  const info = allWins().find((w) => !w.incognito && w.win && !w.win.isDestroyed());
+  if (!info) return false;
+  sendTo(info, "ui:run-task", { name: s.name, steps: s.steps, manual: !!manual });
+  return true;
+}
+ipcMain.on("task:ack", (_e, name, status) => {
+  const list = skillsRaw(), s = list.find((x) => x.name === name);
+  if (status === "busy") { taskWaiting.set(name, Date.now() + 60000); return; }
+  taskWaiting.delete(name);
+  if (s && s.schedule) { s.schedule.last = todayStr(); }
+  if (s && status === "started") { s.runs = (s.runs || 0) + 1; s.lastRun = new Date().toISOString(); }
+  if (s) skillsWrite(list);
+  if (status === "started" && Notification.isSupported()) new Notification({ title: "⏰ 예약 작업 시작", body: `'${name}' 작업을 AI가 시작했습니다.`, silent: true }).show();
+});
+setInterval(() => {
+  if (!app.isReady()) return;
+  const now = new Date(), mins = now.getHours() * 60 + now.getMinutes(), day = now.getDay();
+  for (const s of skillsRaw()) {
+    const c = s.schedule;
+    if (!c || !c.on || c.last === todayStr()) continue;
+    if (c.days === "weekdays" && (day === 0 || day === 6)) continue;
+    const [h, m] = c.time.split(":").map(Number);
+    if (mins < h * 60 + m || mins > h * 60 + m + 180) continue; // 정한 시각부터 3시간 안에만 (컴퓨터를 늦게 켜도 한 번은)
+    if ((taskWaiting.get(s.name) || 0) > Date.now()) continue;
+    taskWaiting.set(s.name, Date.now() + 60000);
+    runScheduled(s.name, false);
+  }
+}, 20000);
+
 // ---------- 크롬처럼: 화면 테마 (윈도우 설정 따라 / 밝게 / 어둡게) ----------
 const themePref = () => (["system", "light", "dark"].includes(loadPrefs().theme) ? loadPrefs().theme : "system");
 function applyTheme() {

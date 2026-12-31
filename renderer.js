@@ -319,8 +319,35 @@ function onEnterAfterIme(el, handler, needCtrl = false) {
   });
 }
 
+// ---------- 크롬처럼: 주소창 바로 답 (계산기 · 평↔㎡ 변환) ----------
+function calc(src) { // eval 없이 사칙연산·괄호·%·거듭제곱만 계산
+  const s = src.replace(/[×xX]/g, "*").replace(/÷/g, "/").replace(/,/g, "").replace(/\s+/g, "");
+  if (!/^[\d.+\-*/()%^]+$/.test(s) || !/\d/.test(s) || !/[+\-*/%^]/.test(s.replace(/^-/, ""))) return null;
+  let i = 0;
+  const num = () => { const m = /^\d*\.?\d+(e[+-]?\d+)?/i.exec(s.slice(i)); if (!m) throw 0; i += m[0].length; return parseFloat(m[0]); };
+  const atom = () => { if (s[i] === "-") { i++; return -atom(); } if (s[i] === "+") { i++; return atom(); } if (s[i] === "(") { i++; const v = expr(); if (s[i++] !== ")") throw 0; return v; } let v = num(); if (s[i] === "%") { i++; v /= 100; } return v; };
+  const pow = () => { const b = atom(); if (s[i] === "^") { i++; return Math.pow(b, pow()); } return b; };
+  const term = () => { let v = pow(); while (s[i] === "*" || s[i] === "/") { const o = s[i++], r = pow(); v = o === "*" ? v * r : v / r; } return v; };
+  const expr = () => { let v = term(); while (s[i] === "+" || s[i] === "-") { const o = s[i++], r = term(); v = o === "+" ? v + r : v - r; } return v; };
+  try { const v = expr(); return i === s.length && isFinite(v) ? v : null; } catch { return null; }
+}
+const fmtNum = (v) => (Math.round(v * 1e6) / 1e6).toLocaleString("ko-KR", { maximumFractionDigits: 6 });
+function quickAnswer(q) {
+  const t = q.trim();
+  let m = /^([\d.,]+)\s*평$/.exec(t);
+  if (m) { const v = parseFloat(m[1].replace(/,/g, "")) * 3.305785; return { label: `${t} = ${fmtNum(Math.round(v * 100) / 100)}㎡`, copy: String(Math.round(v * 100) / 100) }; }
+  m = /^([\d.,]+)\s*(㎡|m2|m²|제곱미터|평방미터)$/i.exec(t);
+  if (m) { const v = parseFloat(m[1].replace(/,/g, "")) / 3.305785; return { label: `${t} = ${fmtNum(Math.round(v * 100) / 100)}평`, copy: String(Math.round(v * 100) / 100) }; }
+  if (/^\d+([-./]\d+){2,3}$/.test(t) || /^0\d*-\d+$/.test(t)) return null; // 전화번호·날짜(010-1234-5678, 2026.12.31)는 계산하지 않음
+  const v = calc(t.replace(/=$/, ""));
+  if (v !== null) return { label: `${t.replace(/=$/, "")} = ${fmtNum(v)}`, copy: String(Math.round(v * 1e6) / 1e6) };
+  return null;
+}
+
 function goFromAddressBar() {
   urlDirty = false;
+  const pickCopy = sgOpen && sgSel >= 0 && sgItems[sgSel] && sgItems[sgSel].copy;
+  if (pickCopy) { closeSuggest(); navigator.clipboard.writeText(pickCopy).catch(() => {}); showNotice(`📋 ${pickCopy} 복사했습니다`); return; }
   const pickTab = sgOpen && sgSel >= 0 && sgItems[sgSel] && sgItems[sgSel].tabId;
   const pick = suggestPick();  // 추천 목록에서 고른 항목이 있으면 그것
   closeSuggest();
@@ -384,12 +411,14 @@ async function updateSuggest(inlineOk) {
   const req = ++sgReq;
   const found = await window.api.suggest(typed);
   if (req !== sgReq || document.activeElement !== urlBox) return; // 더 최근 입력이 있으면 버림
+  const qa = !looksUrl(typed) && quickAnswer(typed);
   sgItems = [
+    ...(qa ? [{ icon: "🧮", label: qa.label + "  · 누르면 복사", copy: qa.copy }] : []),
     looksUrl(typed) ? { icon: "↗", label: `${typed} 열기` } : { icon: "🔍", label: `${engineName}에서 "${typed}" 검색` },
     ...found.map((f) => f.type === "tab" ? { icon: "⇥", label: `${f.title || bareUrl(f.url)}  · 탭으로 전환`, url: f.url, tabId: f.tabId }
       : { icon: f.type === "bookmark" ? "★" : "🕘", label: f.title, url: f.url }),
   ];
-  sgSel = -1;
+  sgSel = qa ? 0 : -1; // 계산 결과가 있으면 Enter로 바로 복사
   // 크롬처럼 주소 앞부분이 맞으면 나머지를 미리 채움 (지우는 중이거나 한글 조합 중에는 하지 않음)
   const top = found.find((f) => f.prefix);
   if (inlineOk && top && !composing && urlBox.selectionStart === urlBox.value.length) {
@@ -1109,6 +1138,28 @@ async function send(question) {
 }
 
 $("send").onclick = () => send($("question").value);
+// Ego Lite처럼: 페이지에서 고른 글을 오른쪽 클릭 → AI에게 물어보기
+window.api.onAskSelection((sel) => {
+  setPanel(true);
+  if (!$("agent-wrap").hidden) { $("agent").checked = false; syncAgent(); }
+  $("attach").checked = true; // 선택한 부분을 같이 보냄
+  $("question").value = "선택한 부분을 쉽게 설명해 줘";
+  $("question").focus(); $("question").select();
+  showNotice(`🤖 '${sel.length > 30 ? sel.slice(0, 30) + "…" : sel}' 부분을 AI에게 보냅니다. 질문을 고치고 Enter`);
+});
+// Ego Lite처럼: 예약한 저장된 작업을 정한 시각에 '브라우저 일 시키기'로 실행
+window.api.onRunTask((t) => {
+  if (current) { window.api.taskAck(t.name, "busy"); return; } // 다른 대답 중이면 1분 뒤 다시
+  if ($("agent-wrap").hidden) {
+    window.api.taskAck(t.name, "noagent");
+    addMsg("error", `⏰ 예약 작업 '${t.name}' 시간이 됐지만, 지금 고른 AI는 브라우저를 직접 조작할 수 없습니다. 위쪽에서 'Claude 앱' 또는 'ChatGPT 앱'을 고르면 다음부터 예약 작업이 실행됩니다.`);
+    return;
+  }
+  setPanel(true);
+  $("agent").checked = true; syncAgent();
+  window.api.taskAck(t.name, "started");
+  send(`${t.manual ? "" : "⏰ 예약 작업 · "}저장된 작업 '${t.name}'을(를) 아래 순서대로 해 줘. 결제·충전·비밀번호 입력·글 올리기/지우기가 나오면 멈추고 나에게 넘겨 줘.\n\n${t.steps}`);
+});
 onEnterAfterIme($("question"), () => send($("question").value), true);
 document.querySelectorAll("#quick button[data-q]").forEach((b) => (b.onclick = () => send(b.dataset.q)));
 // 브라우저 일 시키기: AI가 도구를 쓸 때마다 상태 줄에 표시 (작업 말풍선은 따로 뜸)
