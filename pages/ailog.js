@@ -15,7 +15,9 @@ function render() {
     const row = el("div", "row");
     const body = el("div"); body.style.flex = "1"; body.style.minWidth = "0";
     body.append(el("div", "t", x.say), el("div", "sub", x.title ? `${x.title} · ${x.url}` : x.url));
-    row.append(el("div", "tm", `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`), el("span", "who", x.who), body);
+    const sv = el("button", "save-s", "💾 이 작업 저장"); sv.title = "이 AI가 한 작업 순서를 '저장된 작업'으로 만들기";
+    sv.onclick = (ev) => { ev.stopPropagation(); openSaver(x.sid); };
+    row.append(el("div", "tm", `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`), el("span", "who", x.who), body, sv);
     row.title = "눌러서 그 탭(또는 페이지)으로 가기";
     row.onclick = () => api.call("aiLogGo", x.tabId, x.url);
     card.append(row);
@@ -24,4 +26,20 @@ function render() {
 (async () => { all = await api.call("aiLogList"); render(); })();
 api.on("ailog", (x) => { all.push(x); render(); });
 $("q").oninput = render;
+async function openSaver(sid) {
+  if (!sid) return;
+  $("sv-steps").value = await api.call("aiLogSteps", sid);
+  const first = all.find((x) => x.sid === sid);
+  $("sv-name").value = ""; $("sv-desc").value = first ? `${first.who}가 ${new Date(first.t).toLocaleDateString("ko-KR")}에 한 작업` : "";
+  $("sv-msg").textContent = ""; $("saver").hidden = false; $("sv-name").focus(); window.scrollTo(0, 0);
+}
+$("sv-cancel").onclick = () => { $("saver").hidden = true; };
+$("sv-ok").onclick = async () => {
+  try {
+    const r = await api.call("aiLogSaveSkill", $("sv-name").value, $("sv-desc").value, $("sv-steps").value);
+    $("sv-msg").textContent = r.updated ? "✅ 같은 이름의 작업을 새 순서로 바꿨습니다." : "✅ 저장했습니다. ⋮ → 저장된 작업에서 볼 수 있습니다.";
+    setTimeout(() => { $("saver").hidden = true; }, 2500);
+  } catch (e) { $("sv-msg").textContent = "⚠ " + String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""); }
+};
+{ const s = new URLSearchParams(location.search).get("save"); if (s) setTimeout(() => openSaver(s), 300); }
 $("clear").onclick = async () => { if (await api.call("aiLogClear")) { all = []; render(); } };

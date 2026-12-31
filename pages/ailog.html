@@ -9,8 +9,24 @@
   .tm { width: 64px; color: #5f6368; font-size: 12px; flex: none; }
   .who { flex: none; font-size: 12px; border-radius: 10px; padding: 1px 8px; background: #f1f3f4; }
   .row { cursor: pointer; }
+  .save-s { flex: none; font-size: 12px; color: #1a73e8; background: none; border: 0; cursor: pointer; visibility: hidden; }
+  .row:hover .save-s { visibility: visible; }
+  #saver { background: #fff; border: 1px solid #1a73e8; border-radius: 10px; padding: 14px 16px; margin: 0 0 14px; display: grid; gap: 8px; }
+  #saver input, #saver textarea { font: inherit; border: 1px solid #dadce0; border-radius: 6px; padding: 6px 8px; }
+  #saver textarea { min-height: 180px; font-size: 13px; }
+  #saver .hint { font-size: 12px; color: #5f6368; }
+  .btn.primary { background: #1a73e8; color: #fff; border-color: #1a73e8; }
 </style></head><body>
 <div class="top"><h1>🤖 AI 작업 기록</h1><div class="search">🔍<input id="q" autocomplete="off" placeholder="기록 검색 (할 일·페이지)"></div><button class="btn" id="clear">기록 지우기</button></div>
-<main><div class="filters" id="filters"></div><div id="list"></div></main>
+<main>
+<div id="saver" hidden>
+  <b>💾 이 AI 작업을 '저장된 작업'으로 만들기</b>
+  <div class="hint">AI가 해낸 순서를 저장해 두면, 다음에 어느 AI에게든 "저장된 작업 「이름」 해 줘"라고만 하면 그대로 다시 합니다. 순서는 고쳐도 됩니다. (비밀번호 같은 정보는 넣지 마세요)</div>
+  <input id="sv-name" maxlength="60" placeholder="작업 이름 (예: 청담동 상가 매물 확인)">
+  <input id="sv-desc" maxlength="200" placeholder="설명 (선택)">
+  <textarea id="sv-steps"></textarea>
+  <div><button class="btn primary" id="sv-ok">저장</button> <button class="btn" id="sv-cancel">취소</button> <span class="hint" id="sv-msg"></span></div>
+</div>
+<div class="filters" id="filters"></div><div id="list"></div></main>
 <script src="common.js"></script><script src="ailog.js"></script>
 </body></html>
