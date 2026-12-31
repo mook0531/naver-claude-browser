@@ -1152,3 +1152,14 @@ window.api.updateInfo().then(renderVer);
 
 // 주소창 왼쪽 자물쇠: 사이트 정보·권한 메뉴 (크롬과 같음)
 $("site-icon").addEventListener("click", () => { const r = $("site-icon").getBoundingClientRect(); window.api.siteMenu(r.left, r.bottom + 6); });
+
+// 주소창 옆 Playwright 표시: 켜짐 / 연결된 프로그램 수 / 녹화 중(누르면 중지)
+function renderPw(s) {
+  const b = $("pw-chip"); if (!b || !s) return;
+  b.hidden = !s.on && !s.rec;
+  b.classList.toggle("rec", !!s.rec); b.classList.toggle("live", !!s.clients);
+  b.textContent = s.rec ? "⏹ 녹화 중지" : s.clients ? `🎭 Playwright 연결 ${s.clients}` : "🎭 Playwright";
+  b.title = s.rec ? "누르면 녹화를 끝내고 Playwright 코드로 저장합니다" : `Playwright 통로 켜짐: ${s.endpoint}\n누르면 Playwright 자동화 화면`;
+}
+window.api.pwState().then(renderPw); window.api.onPwState(renderPw);
+$("pw-chip").addEventListener("click", () => window.api.pwChip());

@@ -1,0 +1,46 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>Playwright 자동화</title><link rel="stylesheet" href="pages.css">
+<style>
+  h2 { font-size: 15px; margin: 26px 0 8px; }
+  .hint { color: #5f6368; font-size: 13px; margin: 4px 0 10px; line-height: 1.6; }
+  .pad { padding: 14px 20px; line-height: 1.7; }
+  .state { display: flex; align-items: center; gap: 12px; padding: 16px 20px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: #bbb; flex: none; }
+  .dot.on { background: #1e8e3e; }
+  .grow { flex: 1; }
+  code, pre { font-family: Consolas, "D2Coding", monospace; font-size: 12.5px; }
+  pre { background: #f6f8fa; border: 1px solid #e3e6ea; border-radius: 6px; padding: 10px 12px; overflow: auto; max-height: 380px; margin: 8px 0; white-space: pre; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+  .log { background: #111; color: #ddd; max-height: 220px; }
+  .muted { color: #5f6368; font-size: 12px; }
+  .warn { background: #fff8e1; border: 1px solid #f3d58a; border-radius: 8px; padding: 10px 14px; font-size: 13px; line-height: 1.6; }
+</style></head><body>
+<div class="top"><h1>🎭 Playwright 자동화</h1></div>
+<main>
+  <div class="card"><div class="state"><span class="dot" id="dot"></span><div class="grow"><b id="st"></b><div class="muted" id="st2"></div></div><button class="btn" id="toggle"></button></div></div>
+  <div class="warn">켜져 있는 동안에는 이 PC의 다른 프로그램도 이 브라우저와 로그인된 사이트를 조작할 수 있습니다. 쓰지 않을 때는 꺼 두세요.<br>
+    Playwright에는 <b>일반 웹사이트 탭만</b> 보이고, 브라우저 자체 화면(설정·저장된 비밀번호 등)은 숨깁니다. 켜져 있는 동안에는 비밀번호 자동 채우기를 멈추니 로그인은 직접 해 주세요.</div>
+
+  <h2>① AI 앱에 연결 (Playwright MCP)</h2>
+  <p class="hint">AI가 Playwright 도구로 이 브라우저를 조작합니다. 이 PC에 Node.js(npx)가 있어야 합니다. 처음 한 번은 Playwright 부품을 내려받느라 조금 걸립니다.</p>
+  <div class="card"><div class="pad">
+    <div class="btns"><button class="btn" id="cClaude">Claude 앱에 연결</button><button class="btn" id="cCodex">ChatGPT(Codex)에 연결</button></div>
+    <div class="muted" id="cMsg"></div>
+    <div class="muted" style="margin-top:10px">다른 AI 앱(Antigravity 등)에는 아래 설정을 그 앱의 MCP 설정에 붙여 넣으세요.</div>
+    <pre id="mcpJson"></pre><div class="btns"><button class="btn" data-copy="mcpJson">설정 복사</button></div>
+    <div class="muted">Claude Code(터미널):</div><pre id="claudeCode"></pre><div class="btns"><button class="btn" data-copy="claudeCode">명령 복사</button></div>
+  </div></div>
+
+  <h2>② Playwright 스크립트로 자동화</h2>
+  <p class="hint">직접 쓰거나 AI가 써 준 Playwright 스크립트가 지금 켜져 있는 이 브라우저(로그인 상태 그대로)에 붙습니다. 연결 주소: <code id="ep"></code></p>
+  <div class="card"><div class="pad"><pre id="example"></pre><div class="btns"><button class="btn" data-copy="example">예제 복사</button><button class="btn" id="saveEx">예제를 스크립트 목록에 저장</button></div></div></div>
+
+  <h2>③ 동작 녹화 → 스크립트 (codegen)</h2>
+  <p class="hint">⋮ 메뉴 → '⏺ Playwright 동작 녹화 시작'을 누르고 그 탭에서 평소처럼 클릭·입력하세요. 주소창 옆 '⏹ 녹화 중지'를 누르면 Playwright 코드로 저장되고, 아래 목록에서 다시 실행할 수 있습니다. 비밀번호 칸의 내용은 녹화하지 않습니다.</p>
+  <div class="btns"><button class="btn" id="openDir">스크립트 폴더 열기</button></div>
+  <div id="list"></div>
+  <pre class="log" id="log" hidden></pre>
+</main>
+<script src="common.js"></script><script src="playwright.js"></script>
+</body></html>

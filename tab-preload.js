@@ -75,3 +75,79 @@ if (isInternal) {
     } catch {} finally { filling = false; }
   }, true);
 }
+
+// --- Playwright 동작 녹화: 켜져 있을 때만 클릭·입력을 Playwright 코드 조각으로 보낸다 (비밀번호 칸 내용은 보내지 않음) ---
+if (!isInternal && /^https?:$/.test(location.protocol) && window.top === window) {
+  let rec = false;
+  ipcRenderer.on("rec:state", (_e, v) => { rec = !!v; });
+  ipcRenderer.invoke("rec:is").then((v) => { rec = !!v; }, () => {});
+  const send = (kind, el, value, key) => { try { const loc = locOf(el); if (loc) ipcRenderer.send("rec:event", { kind, loc, value, key }); } catch {} };
+  const q = (s) => JSON.stringify(s);
+  const clean = (s) => String(s || "").replace(/\s+/g, " ").trim();
+  const ROLE = { A: "link", BUTTON: "button", SELECT: "combobox", TEXTAREA: "textbox", H1: "heading", H2: "heading", H3: "heading" };
+  const roleOf = (el) => {
+    const r = el.getAttribute("role"); if (r) return r;
+    if (el.tagName === "A" && el.hasAttribute("href")) return "link";
+    if (el.tagName === "INPUT") {
+      const t = (el.type || "text").toLowerCase();
+      if (["button", "submit", "reset", "image"].includes(t)) return "button";
+      if (t === "checkbox") return "checkbox"; if (t === "radio") return "radio";
+      if (t === "search") return el.hasAttribute("list") ? "combobox" : "searchbox";
+      return el.hasAttribute("list") ? "combobox" : "textbox";
+    }
+    return ROLE[el.tagName] && (el.tagName !== "A") ? ROLE[el.tagName] : null;
+  };
+  const nameOf = (el) => clean(el.getAttribute("aria-label") || (el.labels && el.labels[0] && el.labels[0].innerText) || (el.tagName === "INPUT" ? el.value || el.getAttribute("title") || el.getAttribute("alt") : el.innerText) || el.getAttribute("title")).slice(0, 60);
+  const cssEsc = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : s);
+  function cssPath(el) {
+    const parts = [];
+    for (let e = el, i = 0; e && e.nodeType === 1 && i < 5; e = e.parentElement, i++) {
+      if (e.id && /^[A-Za-z][\w-]*$/.test(e.id)) { parts.unshift("#" + e.id); break; }
+      let s = e.tagName.toLowerCase();
+      const cls = [...e.classList].filter((c) => /^[A-Za-z][\w-]{1,30}$/.test(c)).slice(0, 2);
+      if (cls.length) s += "." + cls.map(cssEsc).join(".");
+      const p = e.parentElement;
+      if (p) { const same = [...p.children].filter((c) => c.tagName === e.tagName); if (same.length > 1) s += `:nth-of-type(${same.indexOf(e) + 1})`; }
+      parts.unshift(s);
+    }
+    return parts.join(" > ");
+  }
+  function locOf(el) {
+    if (!el || el.nodeType !== 1) return null;
+    if (el.id && /^[A-Za-z][\w-]*$/.test(el.id) && document.querySelectorAll("#" + el.id).length === 1) return `locator(${q("#" + el.id)})`;
+    const tag = el.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+      if (el.getAttribute("placeholder")) return `getByPlaceholder(${q(clean(el.getAttribute("placeholder")))})`;
+      if (el.getAttribute("aria-label")) return `getByLabel(${q(clean(el.getAttribute("aria-label")))})`;
+      if (el.name) return `locator(${q(`${tag.toLowerCase()}[name="${el.name.replace(/"/g, '\\"')}"]`)})`;
+    }
+    const role = roleOf(el), name = nameOf(el);
+    if (role && name) return `getByRole(${q(role)}, { name: ${q(name)} })`;
+    const text = clean(el.innerText);
+    if (text && text.length <= 40 && !el.children.length) return `getByText(${q(text)}, { exact: true })`;
+    return `locator(${q(cssPath(el))})`;
+  }
+  const isPwd = (el) => el && el.tagName === "INPUT" && (el.type || "").toLowerCase() === "password";
+  const typeable = (el) => el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !["button", "submit", "reset", "image", "checkbox", "radio", "file", "hidden"].includes((el.type || "text").toLowerCase())) || el.isContentEditable);
+  document.addEventListener("click", (e) => {
+    if (!rec || !e.isTrusted) return;
+    let el = e.target && e.target.closest ? e.target.closest("a[href],button,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],input,select,textarea,label,summary,[onclick]") || e.target : null;
+    if (!el || typeable(el) || el.tagName === "SELECT") return;  // 입력 칸은 fill로 남긴다
+    if (el.tagName === "INPUT" && /^(checkbox|radio)$/i.test(el.type)) return send("check", el, el.checked);
+    send("click", el);
+  }, true);
+  document.addEventListener("change", (e) => {
+    if (!rec || !e.isTrusted) return;
+    const el = e.target;
+    if (isPwd(el)) return send("secret", el);
+    if (el.tagName === "SELECT") return send("select", el, el.value);
+    if (typeable(el)) send("fill", el, el.isContentEditable ? el.innerText : el.value);
+  }, true);
+  document.addEventListener("keydown", (e) => {
+    if (!rec || !e.isTrusted || e.key !== "Enter" || e.isComposing) return;
+    const el = e.target;
+    if (!typeable(el)) return;
+    if (isPwd(el)) send("secret", el); else send("fill", el, el.isContentEditable ? el.innerText : el.value);
+    send("press", el, null, "Enter");
+  }, true);
+}

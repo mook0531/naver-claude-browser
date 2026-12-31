@@ -143,7 +143,7 @@ const HOME = "https://www.naver.com/";
 // ---------- 내부 화면 (크롬의 chrome://newtab, chrome://history 같은 것) ----------
 // 주소창에는 browser://이름 으로 보이고, 실제로는 앱 폴더 pages/이름.html 을 연다
 const PAGES_BASE = pathToFileURL(path.join(__dirname, "pages") + path.sep).href;
-const INTERNAL = ["newtab", "history", "downloads", "passwords", "skills", "extensions", "settings"];
+const INTERNAL = ["newtab", "history", "downloads", "passwords", "skills", "extensions", "settings", "playwright"];
 const NEWTAB = "browser://newtab";
 function realUrl(u) {
   const m = /^browser:\/\/([a-z]+)\/?(.*)$/i.exec(u || "");
@@ -219,6 +219,22 @@ function createWindow(url, { background = false, adoptTab = null, at = null, hid
 const prefsPath = () => path.join(app.getPath("userData"), "prefs.json");
 function loadPrefs() { try { return JSON.parse(fs.readFileSync(prefsPath(), "utf8")); } catch { return {}; } }
 function savePrefs(p) { fs.mkdirSync(path.dirname(prefsPath()), { recursive: true }); fs.writeFileSync(prefsPath(), JSON.stringify(p)); }
+
+// ---------- Playwright 자동화 (⋮ → Playwright 자동화). 켜면 다시 시작해야 적용 ----------
+const pwFeature = require("./playwright-feature").create({
+  app, dialog, shell, BrowserWindow, webContents, loadPrefs, savePrefs, logger,
+  broadcast: (ch, data) => { for (const w of allWins()) sendTo(w, ch, data); },
+  isTabWc: (wc) => !!tabIdOfWc(wc),
+  closeTabOfWc: (wc) => { const id = tabIdOfWc(wc), t = id && tabMap.get(id), info = t && wins.get(t.winId); if (info) closeTab(info, id); },
+  createTabForAutomation: async (url, { background, newWindow } = {}) => {
+    const g = tabMap.get(globalActive);
+    let info = (g && wins.get(g.winId)) || allWins().find((w) => !w.claudeWork) || allWins()[0];
+    if (!info || newWindow) { createWindow(url); info = allWins()[allWins().length - 1]; return tabMap.get(info.activeTab).wc; }
+    const id = createTab(info, url, { activate: !background, focus: "none", index: info.order.indexOf(info.activeTab) + 1 });
+    return tabMap.get(id).wc;
+  },
+});
+pwFeature.beforeReady();
 const confirmOn = () => loadPrefs().confirm === true;
 ipcMain.handle("prefs:confirm:get", () => confirmOn());
 
@@ -902,6 +918,8 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
       click: (m) => savePrefs({ ...loadPrefs(), claudeNewTab: m.checked }) },
     { label: "방문 기록", accelerator: "CmdOrCtrl+H", click: cmd("history") },
     { label: "설정 · 알림·사이트 권한", click: () => openInternal(info, "settings") },
+    { label: "Playwright 자동화" + (pwFeature.isOn() ? " (켜짐)" : ""), click: () => openInternal(info, "playwright") },
+    { label: pwFeature.recording() ? "⏹ Playwright 녹화 중지" : "⏺ Playwright 동작 녹화 시작", click: () => recToggle(info) },
     { label: "다운로드", accelerator: "CmdOrCtrl+J", click: cmd("downloads") },
     { label: "닫은 탭 다시 열기", accelerator: "CmdOrCtrl+Shift+T", enabled: closedTabs.length > 0, click: () => reopenClosedTab(info) },
     { type: "separator" },
@@ -1833,6 +1851,7 @@ const httpOrigin = (o) => typeof o === "string" && /^https?:\/\//i.test(o);
 ipcMain.handle("pw:get", (e) => {
   const o = e.senderFrame && e.senderFrame.origin;
   if (!httpOrigin(o) || claudeBusy(e.sender)) return [];
+  if (pwFeature.isOn()) return []; // Playwright 통로가 열려 있으면 비밀번호 자동 채우기를 멈춘다 (자동화 프로그램이 채워진 비밀번호를 읽지 못하게)
   return pwStore.get(o);
 });
 ipcMain.on("pw:submitted", (e, data) => {
@@ -1901,6 +1920,34 @@ ipcMain.on("site:menu", (e, x, y) => {
   items.push({ type: "separator" }, { label: "사이트 설정 모두 보기...", click: () => openInternal(info, "settings") });
   Menu.buildFromTemplate(items).popup({ window: info.win, x: Math.round(x), y: Math.round(y) });
 });
+
+// ---------- Playwright: 녹화·상태 ----------
+function recToggle(info) {
+  if (pwFeature.recording()) {
+    const r = pwFeature.recStop();
+    if (r && r.saved) { sendTo(info, "ui:notice", `⏹ 녹화를 저장했습니다: ${r.saved} (${r.steps}단계)`); openInternal(info, "playwright"); }
+    else if (r) sendTo(info, "ui:notice", r.note);
+    return;
+  }
+  const t = tabMap.get(info.activeTab);
+  const err = pwFeature.recStart(t && t.wc);
+  sendTo(info, "ui:notice", err || "⏺ 녹화를 시작했습니다. 이 탭에서 클릭·입력하면 Playwright 코드로 기록됩니다. 끝나면 주소창 옆 '녹화 중지'를 누르세요.");
+}
+ipcMain.handle("rec:is", (e) => pwFeature.recWc() === e.sender);
+ipcMain.on("rec:event", (e, ev) => pwFeature.recEvent(e, ev));
+ipcMain.handle("pw:state", () => pwFeature.state());
+ipcMain.on("pw:chip", (e) => { const info = winOf(e.sender); if (!info) return; if (pwFeature.recording()) recToggle(info); else openInternal(info, "playwright"); });
+internal("plStatus", () => pwFeature.status());
+internal("plSnippets", () => pwFeature.snippets());
+internal("plToggle", (e, want) => pwFeature.toggle(winForSender(e.sender), !!want));
+internal("plRead", (_e, n) => pwFeature.read(n));
+internal("plRun", (e, n) => pwFeature.run(n, (m) => { if (!e.sender.isDestroyed()) e.sender.send("internal:pllog", m); }));
+internal("plStop", () => pwFeature.stopRun());
+internal("plRemove", async (e, n) => { if (!(await confirmBox(e, "이 스크립트를 삭제할까요?", n, "삭제"))) return false; pwFeature.remove(n); return true; });
+internal("plOpenDir", () => pwFeature.openDir());
+internal("plConnect", (_e, which) => pwFeature.connect(which));
+internal("plSaveExample", () => pwFeature.saveExample());
+internal("plCopy", (_e, text) => { clipboard.writeText(String(text || "")); return true; });
 
 // ---------- 내부 화면용 기능 (browser://...) ----------
 ipcMain.on("internal:base", (e) => { e.returnValue = PAGES_BASE; });
@@ -2171,6 +2218,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("second-instance", (_e, argv) => { if (!argv.includes("--from-claude")) createWindow(); });
   app.whenReady().then(() => {
     if (process.platform === "win32") app.setAppUserModelId("com.naver-claude-browser"); // 윈도우 알림(토스트)이 이 브라우저 이름으로 뜨게
+    try { pwFeature.start(); } catch (e) { logger.log("ERROR", "Playwright 통로를 열지 못함:", e.message); }
     try { sitePerms.install(); } catch (e) { logger.log("ERROR", "사이트 권한 기능을 켜지 못함:", e.message); }
     installShoppingRoute();
     installDownloads();
