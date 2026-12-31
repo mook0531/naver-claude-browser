@@ -1,5 +1,5 @@
 // 메인 프로세스: 창 생성, API 키 보관, Claude 호출
-const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, screen, dialog, Menu, MenuItem, shell, clipboard, webContents, net, Tray, nativeImage } = require("electron");
+const { app, BrowserWindow, WebContentsView, ipcMain, session, safeStorage, screen, dialog, Menu, MenuItem, shell, clipboard, webContents, net, Tray, nativeImage, Notification } = require("electron");
 const { createUpdater } = require("./updater");
 let setupExtensions = null; // 부품 설치가 덜 됐어도 브라우저는 켜지게
 try { ({ setupExtensions } = require("./extensions")); } catch (e) { console.error("확장 프로그램 기능을 불러오지 못함:", e.message); }
@@ -143,7 +143,7 @@ const HOME = "https://www.naver.com/";
 // ---------- 내부 화면 (크롬의 chrome://newtab, chrome://history 같은 것) ----------
 // 주소창에는 browser://이름 으로 보이고, 실제로는 앱 폴더 pages/이름.html 을 연다
 const PAGES_BASE = pathToFileURL(path.join(__dirname, "pages") + path.sep).href;
-const INTERNAL = ["newtab", "history", "downloads", "passwords", "skills", "extensions", "settings", "playwright", "tabsearch", "qr", "cleardata", "reader"];
+const INTERNAL = ["newtab", "history", "downloads", "passwords", "skills", "extensions", "settings", "playwright", "tabsearch", "qr", "cleardata", "reader", "ailog"];
 const NEWTAB = "browser://newtab";
 function realUrl(u) {
   const m = /^browser:\/\/([a-z]+)\/?(.*)$/i.exec(u || "");
@@ -914,6 +914,9 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
       { type: "separator" },
       ...[30, 60, 120, 240].map((n) => ({ label: n < 60 ? `${n}분` : `${n / 60}시간`, type: "radio", checked: (Number(loadPrefs().memorySaverMinutes) || 60) === n, click: () => savePrefs({ ...loadPrefs(), memorySaverMinutes: n }) })),
     ] },
+    { label: "AI 작업 기록 보기", click: () => openInternal(info, "ailog") },
+    { label: "AI 작업 탭을 AI별 그룹으로 묶기 (작업 공간)", type: "checkbox", checked: aiSpacesOn(), click: (m) => savePrefs({ ...loadPrefs(), aiSpaces: m.checked }) },
+    { label: "AI 작업이 끝나면 알림", type: "checkbox", checked: aiNotifyOn(), click: (m) => savePrefs({ ...loadPrefs(), aiNotify: m.checked }) },
     { label: "AI는 새 탭에서 작업 시작", type: "checkbox", checked: loadPrefs().claudeNewTab !== false,
       click: (m) => savePrefs({ ...loadPrefs(), claudeNewTab: m.checked }) },
     { label: "방문 기록", accelerator: "CmdOrCtrl+H", click: cmd("history") },
@@ -1933,6 +1936,76 @@ ipcMain.on("site:menu", (e, x, y) => {
   Menu.buildFromTemplate(items).popup({ window: info.win, x: Math.round(x), y: Math.round(y) });
 });
 
+// ---------- Ego Lite처럼: AI 작업 공간(Space), 작업 끝 알림, AI 작업 기록 ----------
+const aiSpacesOn = () => loadPrefs().aiSpaces !== false;
+const aiNotifyOn = () => loadPrefs().aiNotify !== false;
+const whoName = (w) => (w ? `${w.client || "AI"}${w.no ? " " + w.no : ""}` : "AI");
+// 1) AI가 일하는 탭을 'AI 이름' 탭 그룹으로 묶어, 어느 탭이 어느 AI의 작업 공간인지 한눈에 보이게 한다
+function aiSpace(tabId, meta) {
+  const t = tabMap.get(tabId), info = t && wins.get(t.winId);
+  if (!info || !meta || !meta.sid || t.pinned) return;
+  info.groups = info.groups || {};
+  if (t.group && !(info.groups[t.group] && info.groups[t.group].aiSid)) return; // 사용자가 직접 만든 그룹에 있는 탭은 건드리지 않음
+  let gid = Object.keys(info.groups).find((g) => info.groups[g].aiSid === meta.sid);
+  if (gid && t.group === gid) return;
+  if (!gid) {
+    gid = "ai" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    const no = (meta.who && meta.who.no) || 1;
+    info.groups[gid] = { name: "🤖 " + whoName(meta.who), color: GROUP_COLORS[1 + ((no - 1) % (GROUP_COLORS.length - 1))][1], collapsed: false, aiSid: meta.sid };
+  }
+  t.group = gid;
+  const o = info.order; o.splice(o.indexOf(tabId), 1);
+  let last = -1; o.forEach((x, k) => { if (tabMap.get(x) && tabMap.get(x).group === gid) last = k; });
+  o.splice(last >= 0 ? last + 1 : o.length, 0, tabId);
+  normalizeOrder(info); cleanGroups(info); pushState(info);
+}
+// 2) 작업 끝 알림: AI가 8초 동안 아무것도 안 하면 끝난 것으로 보고, 그 탭을 보고 있지 않을 때 윈도우 알림
+const aiIdle = new Map(); // sid → { timer, steps, tabId, who }
+function aiNotify(label, tabId, meta) {
+  if (!meta || !meta.sid) return;
+  const a = aiIdle.get(meta.sid) || { steps: 0 };
+  clearTimeout(a.timer);
+  if (label) a.steps++;
+  a.tabId = tabId || a.tabId; a.who = meta.who || a.who;
+  a.timer = setTimeout(() => {
+    aiIdle.delete(meta.sid);
+    if (!aiNotifyOn() || a.steps < 2) return;
+    const t = tabMap.get(a.tabId), info = t && wins.get(t.winId);
+    const watching = info && !info.win.isDestroyed() && info.win.isFocused() && info.activeTab === a.tabId;
+    if (watching || !Notification.isSupported()) return;
+    const n = new Notification({ title: `🤖 ${whoName(a.who)} 작업을 마쳤습니다`, body: `${a.steps}단계 · ${t ? (t.wc.getTitle() || t.wc.getURL()).slice(0, 80) : ""}\n눌러서 결과 보기`, silent: false });
+    n.on("click", () => { const tt = tabMap.get(a.tabId), inf = tt && wins.get(tt.winId); if (!inf) return; if (inf.win.isMinimized()) inf.win.restore(); inf.win.show(); inf.win.focus(); activateTab(inf, a.tabId); });
+    n.show();
+  }, 8000);
+  aiIdle.set(meta.sid, a);
+}
+// 3) AI 작업 기록 (browser://ailog): 어느 AI가 언제 어느 페이지에서 무엇을 했는지
+const aiLogPath = () => path.join(app.getPath("userData"), "ai-log.json");
+let aiLog = null, aiLogTimer = null;
+const loadAiLog = () => { if (!aiLog) { try { aiLog = JSON.parse(fs.readFileSync(aiLogPath(), "utf8")); } catch { aiLog = []; } } return aiLog; };
+function aiLogAdd(label, tabId, meta) {
+  if (!label || !meta) return;
+  const t = tabId && tabMap.get(tabId);
+  const L = loadAiLog();
+  L.push({ t: Date.now(), sid: meta.sid || "", who: whoName(meta.who), say: String(meta.say || label).slice(0, 300), url: t && !t.wc.isDestroyed() ? t.wc.getURL().slice(0, 300) : "", title: t && !t.wc.isDestroyed() ? t.wc.getTitle().slice(0, 120) : "", tabId: tabId || "" });
+  if (L.length > 3000) L.splice(0, L.length - 3000);
+  clearTimeout(aiLogTimer); aiLogTimer = setTimeout(() => { try { fs.writeFileSync(aiLogPath(), JSON.stringify(L)); } catch {} }, 1500);
+  for (const wc of webContents.getAllWebContents()) if (!wc.isDestroyed() && wc.getURL().startsWith(PAGES_BASE + "ailog.html")) wc.send("internal:ailog", L[L.length - 1]);
+}
+function aiExtras(label, tabId, meta) {
+  if (label && tabId && aiSpacesOn()) aiSpace(tabId, meta);
+  aiNotify(label, tabId, meta);
+  aiLogAdd(label, tabId, meta);
+}
+internal("aiLogList", () => loadAiLog().slice(-1500));
+internal("aiLogClear", async (e) => { if (!(await confirmBox(e, "AI 작업 기록을 모두 지울까요?", "어느 AI가 언제 무엇을 했는지의 기록입니다.", "지우기"))) return false; aiLog = []; try { fs.writeFileSync(aiLogPath(), "[]"); } catch {} return true; });
+internal("aiLogGo", (_e, tabId, url) => {
+  const t = tabMap.get(tabId), info = t && wins.get(t.winId);
+  if (info) { info.win.show(); info.win.focus(); return activateTab(info, tabId); }
+  const g = tabMap.get(globalActive), inf = (g && wins.get(g.winId)) || allWins()[0];
+  if (inf && /^https?:/i.test(url || "")) createTab(inf, url);
+});
+
 // ---------- 크롬처럼: 사이트별 확대 기억 ----------
 const zoomPath = () => path.join(app.getPath("userData"), "site-zoom.json");
 let siteZoom = null;
@@ -2391,6 +2464,7 @@ if (!app.requestSingleInstanceLock()) {
         if (tabId) claudeTouched.set(tabId, Date.now()); // Claude가 조작 중인 탭에는 비밀번호를 자동으로 채우지 않는다
         if (tabId) { if (label) claudeWorking.set(tabId, label); else claudeWorking.delete(tabId); pushAllSoon(); }
         if (target) sendTo(target, "mcp:activity", label);
+        try { aiExtras(label, tabId, meta); } catch (e) { logger.log("WARN", "AI 작업 부가 기능 오류:", e.message); }
       },
     });
   });

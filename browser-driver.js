@@ -304,6 +304,25 @@ async function page(expr) {
 const call = (js) => page(`(() => { try { return { ok: true, v: ${js} }; } catch (e) { return { ok: false, e: e.message }; } })()`)
   .then((r) => { if (!r.ok) throw new Error(r.e); return r.v; });
 
+// 다른 사이트에서 온 안쪽 화면(iframe)의 글 (같은 사이트 iframe은 __cb.text()가 이미 읽는다). 광고 화면은 건너뛴다
+const AD_FRAME = /doubleclick|googlesyndication|googleads|adservice|adcr\.naver|veta\.naver|ssp-adloader|criteo|taboola|outbrain|facebook\.com\/plugins|recaptcha|challenges\.cloudflare/i;
+async function crossFrameText() {
+  const c = ready(); let top;
+  try { top = new URL(c.getURL()).origin; } catch { return ""; }
+  const out = [];
+  for (const f of c.mainFrame.framesInSubtree) {
+    if (f === c.mainFrame || out.length >= 6) continue;
+    let o; try { o = new URL(f.url).origin; } catch { continue; }
+    if (!/^https?:/.test(f.url) || o === top || AD_FRAME.test(f.url)) continue;
+    try {
+      const t = await Promise.race([f.executeJavaScript("document.body ? document.body.innerText.slice(0, 20000) : ''"), new Promise((res) => setTimeout(() => res(""), 1500))]);
+      const txt = String(t || "").replace(/\n{3,}/g, "\n\n").trim();
+      if (txt.length > 4) out.push(`\n\n[안쪽 화면: ${new URL(f.url).host}]\n${txt}`);
+    } catch {}
+  }
+  return out.join("");
+}
+
 // ---------- 도구들 ----------
 async function navigate(url) {
   const c = ready();
@@ -341,7 +360,7 @@ async function naverSearch(query, kind = "all") {
 
 // contains: 쉼표로 나눈 낱말이 들어 있는 줄(과 앞뒤 한 줄)만 돌려준다 → 긴 페이지를 다 읽지 않아도 됨
 async function getPageText(contains, maxChars, offset = 0) {
-  let text = await call("__cb.text()");
+  let text = (await call("__cb.text()")) + (await crossFrameText().catch(() => ""));
   if (contains) {
     const keys = String(contains).split(",").map((k) => k.trim().toLowerCase()).filter(Boolean);
     const lines = text.split("\n"), keep = new Set();
