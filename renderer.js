@@ -834,7 +834,7 @@ let providers = [], provider = "anthropic";
 const ls = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 const pInfo = () => providers.find((p) => p.id === provider) || { id: provider, name: "Claude", keyHint: "API 키" };
 const aiName = () => pInfo().name;
-const PV_LOOK = { anthropic: ["✳", "#d97757"], openai: ["G", "#10a37f"], gemini: ["✦", "#4285f4"], codex: ["G", "#10a37f"], agy: ["A", "#4285f4"] };
+const PV_LOOK = { anthropic: ["✳", "#d97757"], openai: ["G", "#10a37f"], gemini: ["✦", "#4285f4"], codex: ["G", "#10a37f"], agy: ["A", "#4285f4"], claude: ["✳", "#d97757"], codexweb: ["G", "#10a37f"] };
 async function selectProvider(id, { quiet } = {}) {
   if (current) return; // 답변 받는 중에는 바꾸지 않음
   provider = id; ls.set("provider", id);
@@ -855,7 +855,7 @@ async function selectProvider(id, { quiet } = {}) {
   syncPick();
   const has = await window.api.hasKey(id);
   // Claude는 넣어 둔 키로 바로 대화, ChatGPT·Gemini는 그 회사 웹사이트를 대화창에 띄워 내 계정으로
-  const isApp = id === "codex" || id === "agy";
+  const isApp = id === "codex" || id === "agy" || id === "claude";
   applyMode(isApp || (id === "anthropic" && has) ? "api" : "web", isApp || has, quiet);
 }
 // 연결 방식: web = AI 웹사이트에 내 계정으로 로그인해서 (API 키 없음), api = API 키로
@@ -889,7 +889,8 @@ const GOOGLE_HELP = {
   gemini: "Gemini는 구글 계정으로만 로그인할 수 있는데, 구글이 이 브라우저에서의 로그인을 막고 있습니다.\n위의 '크롬에서 열기'를 눌러 크롬에서 쓰시거나, Claude·ChatGPT를 고르세요.",
 };
 window.api.onSideGoogle((p) => {
-  $("side-help-text").textContent = GOOGLE_HELP[p || provider] || GOOGLE_HELP.anthropic;
+  const k = p || provider;
+  $("side-help-text").textContent = GOOGLE_HELP[k === "codexweb" ? "openai" : k] || GOOGLE_HELP.anthropic;
   $("side-help").hidden = false; reportSide();
 });
 $("side-help-x").onclick = () => { $("side-help").hidden = true; reportSide(); };
@@ -910,8 +911,8 @@ async function buildPick() {
   const hasClaude = await window.api.hasKey("anthropic");
   const claudeModels = hasClaude ? await window.api.aiModels("anthropic") : [];
   const add = (group, items) => { const g = document.createElement("optgroup"); g.label = group; for (const [v, t] of items) { const o = document.createElement("option"); o.value = v; o.textContent = t; g.append(o); } pick.append(g); };
-  add("✳ Claude", hasClaude ? claudeModels.map((m) => ["anthropic:" + m.id, "Claude " + m.label]) : [["anthropic:", "Claude (claude.ai)"]]);
-  add("G ChatGPT", [["codex:", "ChatGPT 앱 (ChatGPT 계정 · Codex)"]]);
+  add("✳ Claude", [...(hasClaude ? claudeModels.map((m) => ["anthropic:" + m.id, "Claude " + m.label]) : [["anthropic:", "Claude (claude.ai)"]]), ["claude:", "Claude 앱 (Claude 계정 · Claude Code)"]]);
+  add("G ChatGPT", [["codex:", "ChatGPT 앱 (ChatGPT 계정 · Codex)"], ["codexweb:", "ChatGPT Codex 웹 화면 (chatgpt.com/codex)"]]);
   add("A Antigravity", [["agy:", "Antigravity 앱 (구글 계정)"]]);
   syncPick();
 }
@@ -1088,8 +1089,60 @@ async function send(question) {
 
 $("send").onclick = () => send($("question").value);
 onEnterAfterIme($("question"), () => send($("question").value), true);
-document.querySelectorAll("#quick button").forEach((b) => (b.onclick = () => send(b.dataset.q)));
-$("stop").onclick = () => current && window.api.abort(current.requestId);
+document.querySelectorAll("#quick button[data-q]").forEach((b) => (b.onclick = () => send(b.dataset.q)));
+$("stop").onclick = () => { duoStop = true; if (current) window.api.abort(current.requestId); };
+
+// ---------- 🤝 Claude ↔ ChatGPT Codex 서로 대화 ----------
+// 입력칸의 주제(와 지금 페이지 내용)를 두고 두 AI가 번갈아 말한다. 한쪽의 답을 다른 쪽에게 넘겨 주는 방식.
+let duoStop = false;
+const DUO_TURNS = 6; // Claude 3번, Codex 3번
+async function duo() {
+  if (current) return;
+  const topic = $("question").value.trim();
+  if (!topic) { setStatus("입력칸에 두 AI가 이야기할 주제를 쓰고 '🤝 Claude↔Codex 대화'를 누르세요."); $("question").focus(); return; }
+  if (document.body.classList.contains("panel-web")) await selectProvider("claude", { quiet: true });
+  let page = "";
+  if ($("attach").checked) { try { const p = await getPage(); page = `\n\n[참고: 사용자가 보고 있는 웹페이지${p.usingSelection ? "에서 선택한 부분" : ""}]\n제목: ${p.title}\n주소: ${p.url}\n${String(p.body).slice(0, 30000)}`; } catch {} }
+  const hasKey = await window.api.hasKey("anthropic");
+  const A = { id: hasKey ? "anthropic" : "claude", name: "Claude", model: ls.get("model:anthropic") || "" };
+  const B = { id: "codex", name: "ChatGPT Codex", model: "default" };
+  const said = [];
+  $("question").value = "";
+  logMsg("switch", `🤝 Claude ↔ ChatGPT Codex 대화 시작 · 주제: ${topic.slice(0, 60)}`);
+  logMsg("user", topic, page ? "📎 페이지 내용 첨부" : "");
+  duoStop = false;
+  for (let i = 0; i < DUO_TURNS && !duoStop; i++) {
+    const me = i % 2 ? B : A, other = i % 2 ? A : B, last = i >= DUO_TURNS - 2;
+    const prompt = [
+      `너는 ${me.name}이다. 지금 ${other.name}와(과) 함께 사용자가 준 주제를 두고 서로 대화하고 있다. 사용자는 둘의 대화를 지켜본다.`,
+      "- 상대의 마지막 말에 직접 반응해서 동의·반박·보완하고, 새 관점이나 구체적인 근거를 하나 더해라.",
+      "- 한국어로, 6문장 이내로 짧게. 인사말·자기소개·상대 칭찬은 하지 마라.",
+      last ? "- 이번이 너의 마지막 차례다. 끝에 '정리:'로 시작해 둘의 결론을 3줄로 정리해라." : "",
+      "", `주제: ${topic}${page}`, "",
+      said.length ? "지금까지의 대화:\n" + said.map((s) => `[${s.who}] ${s.text}`).join("\n\n") : "(네가 먼저 말한다.)",
+      "", `이제 ${me.name}의 차례다. ${me.name}의 말만 써라.`,
+    ].filter((x) => x !== "").join("\n");
+    const requestId = crypto.randomUUID();
+    current = { requestId, el: addMsg("assistant", "") };
+    current.el.dataset.ai = me.name; current.el.classList.add("duo");
+    busy(true); setStatus(`🤝 ${me.name}가 생각 중... (${i + 1}/${DUO_TURNS})`);
+    const res = await window.api.ask(requestId, [{ role: "user", content: prompt }], me.model, me.id);
+    if (res.ok) {
+      setRich(current.el, res.text);
+      said.push({ who: me.name, text: res.text });
+      chatLog.push({ cls: "assistant", text: res.text, meta: "", ai: me.name, t: Date.now() }); saveChat();
+    } else {
+      if (!current.el._raw) current.el.remove();
+      const errEl = addMsg("error", `${me.name}: ${res.error}`);
+      if (res.setup) { const b = document.createElement("button"); b.className = "setup-btn"; b.textContent = `${me.name} 앱 설치·로그인 하기`; b.onclick = () => window.api.appSetup(res.setup); errEl.append(document.createElement("br"), b); }
+      duoStop = true;
+    }
+    current = null; busy(false);
+  }
+  setStatus(duoStop ? "🤝 대화를 멈췄습니다." : "🤝 두 AI의 대화가 끝났습니다.");
+  logMsg("switch", "🤝 대화 끝");
+}
+$("duo").onclick = duo;
 $("clear").onclick = clearChat;
 restoreChat();
 

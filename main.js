@@ -617,7 +617,7 @@ function sideGoogleHelp(info) {
   logger.log("INFO", "대화창 AI 화면에서 구글 로그인 시도 → 이메일 로그인 안내");
   sendTo(info, "side:google", info.side && info.side.provider);
 }
-const SIDE_SITES = { anthropic: "https://claude.ai/new", openai: "https://chatgpt.com/", gemini: "https://gemini.google.com/app" };
+const SIDE_SITES = { anthropic: "https://claude.ai/new", openai: "https://chatgpt.com/", gemini: "https://gemini.google.com/app", codexweb: "https://chatgpt.com/codex" };
 function sideOf(info, create) {
   if (!info.side && create) {
     const view = new WebContentsView({ webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
@@ -2217,9 +2217,10 @@ ipcMain.handle("ai:providers", () => [
   { id: "anthropic", name: "Claude", keyHint: "Anthropic API 키 (sk-ant-...)", keyUrl: "https://console.anthropic.com/settings/keys", hasKey: !!loadApiKey("anthropic") },
   ...Object.entries(aiChat.PROVIDERS).map(([id, p]) => ({ id, name: p.name, keyHint: p.keyHint, keyUrl: p.keyUrl, hasKey: !!loadApiKey(id) })),
   { id: "codex", name: "ChatGPT", app: true }, { id: "agy", name: "Antigravity", app: true },
+  { id: "claude", name: "Claude", app: true }, { id: "codexweb", name: "ChatGPT Codex", web: true },
 ]);
 ipcMain.handle("ai:models", async (_e, provider) => {
-  if (provider === "codex" || provider === "agy") return [{ id: "default", label: "기본 모델" }];
+  if (provider === "codex" || provider === "agy" || provider === "claude" || provider === "codexweb") return [{ id: "default", label: "기본 모델" }];
   if (provider === "anthropic" || !aiChat.PROVIDERS[provider]) return [
     { id: "claude-haiku-5-5", label: "Haiku 5.5 · 가장 저렴" }, { id: "claude-sonnet-5-5", label: "Sonnet 5.5 · 균형" }, { id: "claude-opus-5-5", label: "Opus 5.5 · 고성능" }];
   const P = aiChat.PROVIDERS[provider], key = loadApiKey(provider);
@@ -2252,8 +2253,9 @@ function openAppSetup(app, win) {
   const lines = ["@echo off", `title ${A.name} app setup`, "echo ============================================================",
     `echo  ${A.name} app - sign in (no API key needed)`, "echo ============================================================"];
   if (!installed) lines.push("echo Installing... (1-2 minutes)", `call ${A.install}`);
-  lines.push("echo.", "echo A browser window opens. Sign in with your " + (app === "codex" ? "ChatGPT" : "Google") + " account there.",
-    app === "agy" ? 'if exist "%LOCALAPPDATA%\\agy\\bin\\agy.exe" ("%LOCALAPPDATA%\\agy\\bin\\agy.exe" login) else (call agy login)' : "call codex login",
+  lines.push("echo.", "echo A browser window opens. Sign in with your " + (app === "codex" ? "ChatGPT" : app === "claude" ? "Claude" : "Google") + " account there.",
+    ...(app === "claude" ? ["echo When Claude Code starts, finish the sign-in, then type /exit and close this window."] : []),
+    app === "agy" ? 'if exist "%LOCALAPPDATA%\\agy\\bin\\agy.exe" ("%LOCALAPPDATA%\\agy\\bin\\agy.exe" login) else (call agy login)' : app === "claude" ? "call claude" : "call codex login",
     "echo.", "echo Done. Close this window and ask again in the browser chat panel.", "pause");
   const file = path.join(require("os").tmpdir(), `ncb-${app}-setup.bat`);
   fs.writeFileSync(file, lines.join("\r\n") + "\r\n", "latin1");
