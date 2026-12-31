@@ -55,7 +55,10 @@ function killTree(child) {
 }
 
 // 반환: { text, usage } / 실패: Error (code: "NOT_INSTALLED" | "NOT_LOGGED_IN")
-function ask(app, { system, messages, onText, workDir, signal }) {
+// agent: Ego Lite처럼 '브라우저 일 시키기' — 이 브라우저의 도구(MCP)를 붙여서, AI가 직접 브라우저를 조작해 일을 한다.
+//   claude: --mcp-config 파일로 naver-browser만 붙이고 그 도구만 허용 (명령 실행·파일 수정은 계속 막음)
+//   codex : ~/.codex/config.toml의 [mcp_servers.naver-browser] (ChatGPT 연결로 등록됨)를 쓰려고 사용자 설정을 읽게 한다
+function ask(app, { system, messages, onText, onTool, workDir, signal, agent, bridge }) {
   return new Promise((resolve, reject) => {
     const A = APPS[app];
     const exe = findExe(app);
@@ -68,19 +71,32 @@ function ask(app, { system, messages, onText, workDir, signal }) {
         ? ["-p", "--output-format", "stream-json", "--verbose", "--disallowedTools", "Bash,Edit,Write,NotebookEdit,MultiEdit"]
         : ["--input-format", "stream-json", "--output-format", "stream-json"];
     const shell = isWin && /\.(cmd|bat)$/i.test(exe); // npm으로 깐 codex.cmd 같은 경우 (인자는 고정된 짧은 값만)
+    const qa = (s) => (shell && /[\s&()^]/.test(s) ? `"${s}"` : s);
+    if (agent && app === "codex") {
+      args.splice(args.indexOf("--ignore-user-config"), 1); // 사용자 설정의 naver-browser 도구를 쓰려고
+      args.splice(args.length - 1, 0, "-c", "approval_policy=never"); // 무인 실행: 묻지 않음 (명령 실행은 read-only로 계속 막힘)
+    }
+    if (agent && app === "claude") {
+      const cfg = path.join(workDir, "naver-browser-mcp.json");
+      fs.writeFileSync(cfg, JSON.stringify({ mcpServers: { "naver-browser": { command: process.execPath, args: [bridge, "--client=claude"], env: { ELECTRON_RUN_AS_NODE: "1" } } } }));
+      args.push("--mcp-config", qa(cfg), "--strict-mcp-config", "--allowedTools", "mcp__naver-browser");
+    }
     const child = spawn(shell ? `"${exe}"` : exe, args, { cwd: workDir, windowsHide: true, shell, env: { ...process.env, NO_COLOR: "1" } });
     let out = "", err = "", text = "", usage = null, done = false, failMsg = "";
     const finish = (fn) => { if (done) return; done = true; clearTimeout(timer); fn(); };
-    const timer = setTimeout(() => { killTree(child); finish(() => reject(new Error(`${A.name} 앱이 5분 안에 답하지 않았습니다.`))); }, 5 * 60000);
+    const LIMIT = agent ? 20 : 5;
+    const timer = setTimeout(() => { killTree(child); finish(() => reject(new Error(`${A.name} 앱이 ${LIMIT}분 안에 끝내지 못했습니다.`))); }, LIMIT * 60000);
     if (signal) signal.addEventListener("abort", () => { killTree(child); finish(() => reject(Object.assign(new Error("중단했습니다."), { aborted: true }))); });
     const onLine = (line) => {
       let j; try { j = JSON.parse(line); } catch { return; }
       if (app === "codex") {
+        if (onTool && j.type === "item.started" && j.item && j.item.type === "mcp_tool_call") onTool(String(j.item.tool || ""));
         if (j.type === "item.completed" && j.item && j.item.type === "agent_message" && j.item.text) { const t = (text ? "\n\n" : "") + j.item.text; text += t; onText(t); }
         if (j.type === "turn.completed" && j.usage) usage = { input_tokens: j.usage.input_tokens || 0, output_tokens: j.usage.output_tokens || 0 };
         if (j.type === "turn.failed" || j.type === "error") failMsg = (j.error && j.error.message) || j.message || failMsg;
       } else if (app === "claude") {
         if (j.type === "assistant" && j.message && Array.isArray(j.message.content)) {
+          for (const c of j.message.content) if (onTool && c.type === "tool_use") onTool(String(c.name || "").replace(/^mcp__naver-browser__/, ""));
           for (const c of j.message.content) if (c.type === "text" && c.text) { const t = (text ? "\n\n" : "") + c.text; text += t; onText(t); }
         }
         if (j.type === "result") {

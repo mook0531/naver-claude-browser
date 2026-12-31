@@ -7,6 +7,7 @@ let extensions = null; // 크롬 확장 프로그램 (app 준비 후)
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
+const os = require("os");
 const Anthropic = require("@anthropic-ai/sdk");
 const driver = require("./browser-driver");
 const { startMcpServer } = require("./mcp-server");
@@ -2517,12 +2518,37 @@ function openAppSetup(app, win) {
   shell.openPath(file);
 }
 ipcMain.on("app:setup", (e, app) => openAppSetup(app, BrowserWindow.fromWebContents(e.sender)));
-ipcMain.handle("claude:ask", async (event, { requestId, messages, model, provider }) => {
+// ---------- Ego Lite처럼: 대화창에서 '브라우저 일 시키기' ----------
+const AGENT_SYSTEM = [
+  "너는 사용자의 '네이버 + Claude 브라우저'를 naver-browser 도구로 직접 조작해서, 사용자가 시킨 일을 실제로 끝까지 해내는 비서다.",
+  "- 사용자가 보고 있는 탭은 건드리지 말고 새 탭에서 시작한다 (도구가 알아서 너의 작업 탭을 만든다).",
+  "- 빠르게: 여러 동작은 run_steps로 묶고, 긴 페이지는 get_page_text의 contains로 필요한 부분만 읽는다.",
+  "- 결제·충전·송금, 비밀번호 입력, 광고 설정 변경, 글 올리기·삭제처럼 되돌리기 어려운 일은 하지 말고, 그 직전에 멈춰 사용자에게 넘긴다. 로그인이 필요하면 사용자에게 로그인해 달라고 한다.",
+  "- 다 하면 한국어로: 무엇을 했는지, 찾은 결과(숫자·이름·링크), 사용자가 직접 할 남은 일을 짧게 정리한다.",
+].join("\n");
+function codexHasBrowser() {
+  try { return /mcp-bridge\.js/.test(fs.readFileSync(path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "config.toml"), "utf8")); } catch { return false; }
+}
+function ensureCodexBrowser() {
+  if (codexHasBrowser()) return true;
+  // ChatGPT 연결(setup-chatgpt.js)을 대신 실행: node가 있으면 node로 (Codex가 이 도구를 켤 때 쓰는 실행 파일)
+  const node = (() => { try { return require("child_process").execFileSync(process.platform === "win32" ? "where" : "which", ["node"], { encoding: "utf8", windowsHide: true }).split(/\r?\n/)[0].trim(); } catch { return ""; } })();
+  if (!node) return false;
+  try { require("child_process").execFileSync(node, [path.join(__dirname, "setup-chatgpt.js")], { windowsHide: true, timeout: 20000 }); } catch (e) { logger.log("WARN", "ChatGPT 연결 자동 등록 실패:", e.message); }
+  return codexHasBrowser();
+}
+ipcMain.handle("claude:ask", async (event, { requestId, messages, model, provider, agent }) => {
   if (appChat.APPS[provider]) {
+    if (agent && provider === "agy") return { ok: false, error: "Antigravity 앱은 아직 '브라우저 일 시키기'를 지원하지 않습니다. ChatGPT 앱이나 Claude 앱을 고르세요." };
+    if (agent && provider === "codex" && !ensureCodexBrowser()) return { ok: false, error: "ChatGPT 앱(Codex)에 이 브라우저가 연결되어 있지 않습니다. 이 폴더의 'ChatGPT연결(Windows).bat'을 한 번 실행한 뒤 다시 해 주세요." };
     const ctrl = new AbortController();
     running.set(requestId, { abort: () => ctrl.abort() });
+    const info = winOf(event.sender), t = info && tabMap.get(info.activeTab);
+    const sys = agent ? AGENT_SYSTEM + (t && !t.incog && /^https?:/i.test(t.wc.getURL()) ? `\n(참고: 사용자가 지금 보고 있는 탭 — ${t.wc.getTitle()} · ${t.wc.getURL()})` : "") : CHAT_SYSTEM;
     try {
-      const r = await appChat.ask(provider, { system: CHAT_SYSTEM, messages: messages.map((m) => ({ role: m.role, content: String(m.content) })), signal: ctrl.signal,
+      const r = await appChat.ask(provider, { system: sys, messages: messages.map((m) => ({ role: m.role, content: String(m.content) })), signal: ctrl.signal,
+        agent: !!agent, bridge: path.join(__dirname, "mcp-bridge.js"),
+        onTool: (name) => { if (!event.sender.isDestroyed()) event.sender.send("claude:tool", { requestId, name }); },
         workDir: path.join(app.getPath("userData"), "chat-work"),
         onText: (text) => { if (!event.sender.isDestroyed()) event.sender.send("claude:delta", { requestId, text }); } });
       return { ok: true, text: r.text, usage: r.usage };

@@ -852,11 +852,12 @@ const PV_LOOK = { anthropic: ["✳", "#d97757"], openai: ["G", "#10a37f"], gemin
 async function selectProvider(id, { quiet } = {}) {
   if (current) return; // 답변 받는 중에는 바꾸지 않음
   provider = id; ls.set("provider", id);
+  syncAgent();
   // 고른 AI의 색과 이름으로 대화창·대화창 버튼을 바꾼다
   const [mark, color] = PV_LOOK[id] || PV_LOOK.anthropic;
   document.documentElement.style.setProperty("--ai-accent", color);
   $("toggle-panel").textContent = `${mark} ${pInfo().name} 대화창`;
-  $("question").placeholder = `${pInfo().name}에게 질문하세요 (Ctrl+Enter 전송)`;
+  syncAgent();
 
   $("key").placeholder = pInfo().keyHint || "API 키";
   $("send").textContent = `${aiName()}에게 보내기`;
@@ -1053,7 +1054,9 @@ async function send(question) {
 
   let content = question;
   let meta = "";
-  if ($("attach").checked) {
+  const agent = !$("agent-wrap").hidden && $("agent").checked;
+  if (agent) meta = "🤖 브라우저 일 시키기";
+  else if ($("attach").checked) {
     try {
       const p = await getPage();
       content =
@@ -1076,9 +1079,10 @@ async function send(question) {
   busy(true);
   const who = aiName();
   current.el.dataset.ai = who;
-  setStatus(`${who}가 생각 중...`);
+  setStatus(agent ? `🤖 ${who}가 브라우저에서 일하는 중... (중단 버튼으로 멈춤)` : `${who}가 생각 중...`);
+  if (agent) current.agentSteps = 0;
 
-  const res = await window.api.ask(requestId, history, $("model").value, provider);
+  const res = await window.api.ask(requestId, history, $("model").value, provider, agent);
   if (res.ok) {
     setRich(current.el, res.text);
     history.push({ role: "assistant", content: res.text });
@@ -1104,6 +1108,20 @@ async function send(question) {
 $("send").onclick = () => send($("question").value);
 onEnterAfterIme($("question"), () => send($("question").value), true);
 document.querySelectorAll("#quick button[data-q]").forEach((b) => (b.onclick = () => send(b.dataset.q)));
+// 브라우저 일 시키기: AI가 도구를 쓸 때마다 상태 줄에 표시 (작업 말풍선은 따로 뜸)
+window.api.onTool(({ requestId, name }) => {
+  if (!current || current.requestId !== requestId) return;
+  current.agentSteps = (current.agentSteps || 0) + 1;
+  setStatus(`🤖 ${aiName()}가 브라우저에서 일하는 중 · ${current.agentSteps}단계 (${name})`);
+});
+function syncAgent() {
+  $("agent-wrap").hidden = !(provider === "codex" || provider === "claude");
+  const on = !$("agent-wrap").hidden && $("agent").checked;
+  document.body.classList.toggle("agent-mode", on);
+  $("question").placeholder = on ? `${pInfo().name}에게 시킬 일을 쓰세요 (예: 네이버 부동산에서 청담동 1층 상가 임대 매물 찾아서 표로 정리해 줘)` : `${pInfo().name}에게 질문하세요 (Ctrl+Enter 전송)`;
+}
+$("agent").onchange = () => { ls.set("agent", $("agent").checked ? "1" : ""); syncAgent(); };
+$("agent").checked = ls.get("agent") === "1";
 $("stop").onclick = () => { duoStop = true; if (current) window.api.abort(current.requestId); };
 
 // ---------- 🤝 Claude ↔ ChatGPT Codex 서로 대화 ----------

@@ -8,7 +8,8 @@ contextBridge.exposeInMainWorld("api", {
   // 앱 안 대화창 (Claude API)
   hasKey: (provider) => ipcRenderer.invoke("settings:hasKey", provider),
   saveKey: (key, provider) => ipcRenderer.invoke("settings:saveKey", key, provider),
-  ask: (requestId, messages, model, provider) => ipcRenderer.invoke("claude:ask", { requestId, messages, model, provider }),
+  ask: (requestId, messages, model, provider, agent) => ipcRenderer.invoke("claude:ask", { requestId, messages, model, provider, agent }),
+  onTool: (cb) => ipcRenderer.on("claude:tool", (_e, d) => cb(d)),
   aiProviders: () => ipcRenderer.invoke("ai:providers"),
   aiModels: (provider) => ipcRenderer.invoke("ai:models", provider),
   onSideGoogle: (cb) => ipcRenderer.on("side:google", (_e, p) => cb(p)),
