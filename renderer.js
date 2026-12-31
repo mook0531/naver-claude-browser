@@ -317,8 +317,8 @@ function goFromAddressBar() {
   // 주소처럼 보이면 열고(포트·localhost 포함), 아니면 네이버 검색
   if (/^browser:\/\//i.test(v)) { window.api.nav("load", v); return; }
   const looksLikeUrl = /^https?:\/\//i.test(v) || /^(localhost|[\w-]+(\.[\w-]+)+)(:\d+)?(\/.*)?$/i.test(v);
-  window.api.nav("load", looksLikeUrl ? (/^https?:/i.test(v) ? v : "https://" + v)
-    : "https://search.naver.com/search.naver?query=" + encodeURIComponent(v)); // 이동 후 페이지로 커서
+  if (looksLikeUrl) window.api.nav("load", /^https?:/i.test(v) ? v : "https://" + v);
+  else window.api.nav("search", v); // 설정한 기본 검색 엔진(네이버·구글·다음·빙)으로 검색
 }
 onEnterAfterIme($("url"), goFromAddressBar);
 $("url").addEventListener("input", () => { urlDirty = true; });
@@ -727,11 +727,11 @@ window.api.onNotice(showNotice);
 
 // ---------- Claude 앱(MCP)이 조작 중일 때 표시 ----------
 let mcpTimer = null;
-window.api.onMcpActivity((label) => {
+window.api.onMcpActivity((label, who) => {
   clearTimeout(mcpTimer);
   if (label) {
     const shownIsClaude = activeTab() && activeTab().claude && !activeTab().claude.paused && activeTab().working; // 작업 막대가 이미 보여 줌
-    $("mcp-activity").textContent = "🤖 Claude가 다른 탭에서 조작 중 · " + label; $("mcp-activity").hidden = !!shownIsClaude; document.title = "🤖 " + label;
+    $("mcp-activity").textContent = `🤖 ${who || "AI"}가 다른 탭에서 조작 중 · ` + label; $("mcp-activity").hidden = !!shownIsClaude; document.title = "🤖 " + label;
   }
   else mcpTimer = setTimeout(() => { $("mcp-activity").hidden = true; document.title = BASE_TITLE; }, 1500);
 });

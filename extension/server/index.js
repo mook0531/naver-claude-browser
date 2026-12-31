@@ -32,7 +32,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SESSION_ID = require("crypto").randomUUID();
 // 어떤 AI 앱이 연결했는지 (Claude / ChatGPT) — 브라우저 탭 이름표에 쓴다
 const ARGS = process.argv.join(" ");
-let CLIENT = /--client=chatgpt/i.test(ARGS) ? "ChatGPT" : /--client=antigravity/i.test(ARGS) ? "Antigravity" : "";
+// AI 앱 이름 알아내기: 연결 설정(--client=), 앱이 스스로 밝힌 이름(clientInfo), 실행 환경 순서로 본다
+const aiNameOf = (n) => { n = String(n || "");
+  return /codex|chatgpt|openai/i.test(n) ? "ChatGPT" : /antigravity|gemini|agy|jetski/i.test(n) ? "Antigravity" : /claude|anthropic/i.test(n) ? "Claude"
+    : /cursor/i.test(n) ? "Cursor" : /windsurf|codeium/i.test(n) ? "Windsurf" : /copilot|vscode|visual studio/i.test(n) ? "Copilot" : ""; };
+const envName = () => process.env.CODEX_HOME || process.env.CODEX_SANDBOX || process.env.CODEX_MANAGED_BY_NPM ? "ChatGPT"
+  : process.env.ANTIGRAVITY_AGENT || process.env.GEMINI_CLI ? "Antigravity" : process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT ? "Claude" : "";
+let CLIENT = /--client=chatgpt/i.test(ARGS) ? "ChatGPT" : /--client=antigravity/i.test(ARGS) ? "Antigravity" : /--client=claude/i.test(ARGS) ? "Claude" : "";
+let CLIENT_RAW = "";
 
 function readInfo() {
   try { return JSON.parse(fs.readFileSync(INFO_PATH, "utf8")); } catch { return null; }
@@ -99,6 +106,7 @@ async function forward(message) {
       Authorization: `Bearer ${info.token}`,
       "X-Claude-Session": SESSION_ID,
       ...(CLIENT ? { "X-Client-Name": CLIENT } : {}),
+      ...(CLIENT_RAW ? { "X-Client-Info": encodeURIComponent(CLIENT_RAW.slice(0, 60)) } : {}),
     },
     body: JSON.stringify(message),
   });
@@ -138,7 +146,8 @@ async function handle(msg) {
     if (method === "initialize") {
       clientProtocol = msg.params && msg.params.protocolVersion;
       const n = (msg.params && msg.params.clientInfo && msg.params.clientInfo.name) || "";
-      if (!CLIENT) CLIENT = /codex|chatgpt|openai/i.test(n) ? "ChatGPT" : /antigravity|gemini|agy/i.test(n) ? "Antigravity" : "Claude";
+      CLIENT_RAW = n;
+      if (!CLIENT) CLIENT = aiNameOf(n) || envName() || "";
     }
     const cached = readCache()[key];
     if (running || !cached) { // 켜져 있으면 최신 답을 받아 저장 (처음 한 번은 저장본이 없어 앱을 켬)

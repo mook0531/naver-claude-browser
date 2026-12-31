@@ -26,6 +26,7 @@ let sessionNo = 0;
 const clientOf = new Map(); // sid -> "Claude" | "ChatGPT"
 const clientSeen = new Map(); // "Claude" | "ChatGPT" | "Antigravity" -> 마지막으로 요청이 온 시각 (툴바의 연결 표시)
 const setSessionClient = (sid, c) => {
+  if (!c) { if (sid && !clientOf.has(sid)) clientOf.set(sid, "AI"); return; } // 이름을 모르는 요청은 이미 아는 이름을 덮어쓰지 않는다
   if (sid) { clientOf.set(sid, c); const v = sessions.get(sid); if (v) v.client = c; }
   const was = clientSeen.get(c); clientSeen.set(c, Date.now());
   if (!was || Date.now() - was > 30000) onChange(); // 새로 연결됐거나 한동안 조용했다면 툴바 다시 그리기
@@ -34,12 +35,12 @@ const setSessionClient = (sid, c) => {
 const aiStatus = () => ({
   seen: Object.fromEntries(clientSeen),
   sessions: [...sessions.entries()].filter(([s, v]) => Date.now() - v.lastUsed < IDLE_MS || paused.has(s))
-    .map(([s, v]) => ({ sid: s, no: v.no, color: v.color, client: v.client || "Claude", tabId: v.tabId, lastUsed: v.lastUsed, paused: paused.has(s) })),
+    .map(([s, v]) => ({ sid: s, no: v.no, color: v.color, client: v.client || "AI", tabId: v.tabId, lastUsed: v.lastUsed, paused: paused.has(s) })),
 });
 const nowDoing = new Map(); // sid → 지금 하는 일 (포인터 말풍선용)
-const whoOf = (sid) => { const v = sid && sessions.get(sid); return v ? { client: v.client || "Claude", no: v.no, color: v.color } : { client: clientOf.get(sid) || "AI", no: 0 }; };
+const whoOf = (sid) => { const v = sid && sessions.get(sid); return v ? { client: v.client || "AI", no: v.no, color: v.color } : { client: clientOf.get(sid) || "AI", no: 0 }; };
 const setDoing = (sid, text) => { if (!sid) return; if (text) nowDoing.set(sid, text); else nowDoing.delete(sid); };
-const newSession = (tabId, sid) => { const no = ++sessionNo; return { tabId, lastUsed: Date.now(), no, color: COLORS[(no - 1) % COLORS.length], client: clientOf.get(sid) || "Claude" }; };
+const newSession = (tabId, sid) => { const no = ++sessionNo; return { tabId, lastUsed: Date.now(), no, color: COLORS[(no - 1) % COLORS.length], client: clientOf.get(sid) || "AI" }; };
 // 사용자가 멈춘 대화: 다시 맡길 때까지 모든 도구가 멈춘다. resumed: 다시 맡긴 뒤 첫 결과에 안내를 붙인다
 const paused = new Set(), resumed = new Set();
 let onChange = () => {}; // main.js: 탭 막대 다시 그리기
@@ -51,7 +52,7 @@ function ownerOf(tabId) {
   const sid = sidOfTab(tabId) || [...paused].find((s) => sessions.get(s) && sessions.get(s).tabId === tabId);
   if (!sid) return null;
   const v = sessions.get(sid);
-  return { name: `${v.client || "Claude"} ${v.no}`, color: v.color, lastUsed: v.lastUsed, paused: paused.has(sid) };
+  return { name: `${v.client || "AI"} ${v.no}`, color: v.color, lastUsed: v.lastUsed, paused: paused.has(sid) };
 }
 function pauseTab(tabId) { const sid = sidOfTab(tabId); if (!sid) return false; paused.add(sid); resumed.delete(sid); onChange(); return true; }
 function resumeTab(tabId) {
@@ -406,7 +407,7 @@ async function guard(what, info) {
   const sensitive = SENSITIVE.test(info.text) || (onAdSite() && info.toggle);
   if (!sensitive) return;
   const label = `"${info.text || info.role}" ${what}`;
-  const ok = await confirmFn(`Claude가 ${label}을(를) 하려고 합니다.`, `페이지: ${ready().getTitle()}\n${ready().getURL()}\n\n허용하면 실제로 실행됩니다.`);
+  const ok = await confirmFn(`${whoLabel()}가 ${label}을(를) 하려고 합니다.`, `페이지: ${ready().getTitle()}\n${ready().getURL()}\n\n허용하면 실제로 실행됩니다.`);
   if (!ok) throw new Error(`사용자가 ${label}을(를) 허용하지 않았습니다. 다시 시도하지 말고 사용자에게 이유를 물어보세요.`);
 }
 
@@ -516,6 +517,7 @@ const POINTER_LIB = `(() => {
   return (window.__aiPtr = { show, moveTo, press, wander, stopWander, get pos() { return { x: st.x, y: st.y }; } });
 })()`;
 const pointerRun = (c, body) => c.executeJavaScriptInIsolatedWorld(1001, [{ code: `(async () => { const P = ${POINTER_LIB}; ${body} })()` }]);
+function whoLabel() { const sid = ctx() && ctx().sid, w = whoOf(sid); return w.no ? `${w.client} ${w.no}` : w.client; }
 function pointerLabel() {
   const sid = ctx() && ctx().sid, w = whoOf(sid), doing = nowDoing.get(sid);
   return "🤖 " + (w.no ? `${w.client} ${w.no}` : w.client) + (doing ? " · " + doing : "");
@@ -578,7 +580,7 @@ async function pressKey(text, repeat = 1) {
   if (/enter|return/i.test(text) && onAdSite()) {
     const f = await call("__cb.focused()");
     if (f && f.inForm) {
-      const ok = await confirmFn("Claude가 네이버 광고 입력 양식에서 Enter(제출)를 누르려고 합니다.", `페이지: ${c.getTitle()}\n${c.getURL()}\n\n허용하면 실제로 제출될 수 있습니다.`);
+      const ok = await confirmFn(whoLabel() + "가 네이버 광고 입력 양식에서 Enter(제출)를 누르려고 합니다.", `페이지: ${c.getTitle()}\n${c.getURL()}\n\n허용하면 실제로 제출될 수 있습니다.`);
       if (!ok) throw new Error("사용자가 Enter(제출)를 허용하지 않았습니다.");
     }
   }

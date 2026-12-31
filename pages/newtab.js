@@ -2,8 +2,10 @@ const looksUrl = (v) => /^https?:\/\//i.test(v) || /^(localhost|[\w-]+(\.[\w-]+)
 $("f").onsubmit = (e) => {
   e.preventDefault();
   const v = $("q").value.trim(); if (!v) return;
-  location.href = looksUrl(v) ? (/^https?:/i.test(v) ? v : "https://" + v) : "https://search.naver.com/search.naver?query=" + encodeURIComponent(v);
+  if (looksUrl(v)) location.href = /^https?:/i.test(v) ? v : "https://" + v;
+  else api.call("searchUrl", v).then((u) => { location.href = u; });
 };
+api.call("searchUrl", "").then((u) => { const n = { "search.naver.com": "네이버", "www.google.com": "구글", "search.daum.net": "다음", "www.bing.com": "빙" }[new URL(u).host]; if (n) $("q").placeholder = `${n}에서 검색하거나 주소 입력`; }).catch(() => {});
 async function render() {
   await loadFavs();
   const sites = await api.call("topSites");

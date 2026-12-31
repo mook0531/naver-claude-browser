@@ -1,6 +1,10 @@
 // MCP 서버: Claude 데스크톱 앱(또는 Claude Code)이 이 브라우저를 조작할 수 있게 도구를 노출한다.
 // 내 컴퓨터 안(127.0.0.1)에서만 열리고, 토큰이 있는 요청만 받는다.
 const http = require("http");
+const KNOWN_AI = (n) => { n = String(n || "");
+  return /^chatgpt$|codex|openai/i.test(n) ? "ChatGPT" : /antigravity|gemini|agy|jetski/i.test(n) ? "Antigravity" : /claude|anthropic/i.test(n) ? "Claude"
+    : /cursor/i.test(n) ? "Cursor" : /windsurf|codeium/i.test(n) ? "Windsurf" : /copilot|vscode|visual studio/i.test(n) ? "Copilot" : ""; };
+const prettyAi = (n) => { const t = String(n).replace(/[-_]?(mcp|client|app|desktop)\b/gi, "").replace(/[-_]+/g, " ").trim().slice(0, 20); return t ? t[0].toUpperCase() + t.slice(1) : ""; };
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
@@ -336,9 +340,12 @@ function startMcpServer({ userDataDir, onActivity = () => {} }) {
     // 요청마다 새 서버/전송 객체 (상태 없는 방식)
     const port = httpServer.address().port;
     const sid = String(req.headers["x-claude-session"] || "").slice(0, 80) || null;
+    // 어느 AI 앱인지: 연결 다리가 알려 준 이름 → 앱이 스스로 밝힌 이름(clientInfo) → 모르면 'AI' (예전처럼 무조건 Claude로 적지 않음)
     const h = String(req.headers["x-client-name"] || "");
-    const client = /^chatgpt$/i.test(h) ? "ChatGPT" : /^antigravity$/i.test(h) ? "Antigravity" : "Claude";
-    if (sid) b.setSessionClient(sid, client);
+    let raw = ""; try { raw = decodeURIComponent(String(req.headers["x-client-info"] || "")); } catch {}
+    if (parsed && parsed.method === "initialize" && parsed.params && parsed.params.clientInfo) raw = raw || String(parsed.params.clientInfo.name || "");
+    const client = KNOWN_AI(h) || KNOWN_AI(raw) || (raw ? prettyAi(raw) : "");
+    if (sid) b.setSessionClient(sid, client || null);
     const server = buildServer(onActivity, sid);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,

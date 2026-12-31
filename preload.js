@@ -99,7 +99,7 @@ contextBridge.exposeInMainWorld("api", {
   siteMenu: (x, y) => ipcRenderer.send("site:menu", x, y),
   showAiWork: (tabId) => ipcRenderer.send("ai:show-work", tabId),
   onAiTalk: (cb) => ipcRenderer.on("ai:talk", (_e, m) => cb(m)),
-  onMcpActivity: (cb) => ipcRenderer.on("mcp:activity", (_e, label) => cb(label)),
+  onMcpActivity: (cb) => ipcRenderer.on("mcp:activity", (_e, label, who) => cb(label, who)),
   updateStatus: () => ipcRenderer.invoke("update:status"),
   onUpdateReady: (cb) => ipcRenderer.on("update:ready", (_e, r) => cb(r)),
   updateNow: () => ipcRenderer.send("update:now"),

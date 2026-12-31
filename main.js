@@ -752,7 +752,7 @@ function createTab(info, url = HOME, { activate = true, focus = "page", index, a
   }
   wc.on("did-navigate", () => { tabMap.get(id) && (tabMap.get(id).favicon = ""); askSavePassword(wc, cur().win); applyZoom(wc); });
   // 숨은 작업 창에서 로그인 화면이 나오면 사용자가 직접 로그인하도록 창을 보여 준다
-  wc.on("did-navigate", (_e, u) => { if (cur().claudeWork && isLoginUrl(u)) showWorkWindow(cur(), "🔑 로그인이 필요합니다. 직접 로그인해 주세요 (Claude는 비밀번호를 입력하지 않습니다)."); });
+  wc.on("did-navigate", (_e, u) => { if (cur().claudeWork && isLoginUrl(u)) showWorkWindow(cur(), "🔑 로그인이 필요합니다. 직접 로그인해 주세요 (AI는 비밀번호를 입력하지 않습니다)."); });
   wc.on("did-navigate-in-page", (_e, _u, isMain) => { if (isMain) askSavePassword(wc, cur().win); });
   wc.on("page-favicon-updated", (_e, icons) => { const t = tabMap.get(id); if (t && icons && icons[0]) { t.favicon = icons[0]; pushState(cur()); } });
   wc.on("audio-state-changed", () => pushState(cur()));
@@ -941,6 +941,10 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
     { label: "인쇄...", accelerator: "CmdOrCtrl+P", click: cmd("print") },
     { label: "이 페이지 한국어로 번역", enabled: !!(wc && /^https?:/i.test(wc.getURL())), click: () => translatePage(info, wc) },
     { label: "화면 캡처 (복사 + 다운로드 폴더에 저장)", enabled: !!wc, click: () => captureTab(info, wc) },
+    { label: "페이지 전체 캡처 (스크롤 아래까지 한 장으로)", enabled: !!(wc && /^https?:/i.test(wc.getURL())), click: () => captureFull(info, wc) },
+    { label: "PDF로 저장 (다운로드 폴더)", enabled: !!wc, click: () => savePdf(info, wc) },
+    { label: "동영상 화면 속 화면으로 보기", enabled: !!(wc && /^https?:/i.test(wc.getURL())), click: () => togglePip(info, wc) },
+    { label: `기본 검색 엔진: ${ENGINES[engineId()][0]}`, submenu: Object.entries(ENGINES).map(([id, [name]]) => ({ label: name, type: "radio", checked: engineId() === id, click: () => savePrefs({ ...loadPrefs(), searchEngine: id }) })) },
     { label: "찾기...", accelerator: "CmdOrCtrl+F", click: cmd("find") },
     { label: "다른 이름으로 페이지 저장...", accelerator: "CmdOrCtrl+S", click: cmd("save") },
     { label: "이 페이지를 크롬(기본 브라우저)에서 열기", accelerator: "CmdOrCtrl+Shift+O", click: () => { if (wc && /^https?:/i.test(wc.getURL())) shell.openExternal(wc.getURL()); } },
@@ -975,6 +979,7 @@ ipcMain.on("nav", (e, op, arg) => {
   else if (op === "forward") { if (h.canGoForward()) h.goForward(); }
   else if (op === "reload") wc.reload();
   else if (op === "home") wc.loadURL(HOME).catch(() => {});
+  else if (op === "search") wc.loadURL(naverSearchUrl(String(arg || "").slice(0, 2000))).catch(() => {});
   else if (op === "stop") wc.stop();
   else if (op === "focus") { /* 페이지로 커서만 */ }
   else if (op === "load" && /^browser:\/\//i.test(arg || "")) wc.loadURL(realUrl(arg)).catch(() => {});
@@ -1534,6 +1539,56 @@ function translatePage(info, wc) {
   const u = wc && wc.getURL(); if (!u || !/^https?:/i.test(u)) return;
   createTab(info, "https://translate.google.com/translate?sl=auto&tl=ko&hl=ko&u=" + encodeURIComponent(u), { index: info.order.indexOf(info.activeTab) + 1 });
 }
+// ---------- 크롬처럼: PDF로 저장 · 전체 페이지 캡처 · 화면 속 화면 ----------
+const stamp = () => { const d = new Date(), p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; };
+const safeName = (s) => String(s || "페이지").replace(/[\\/:*?"<>|\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) || "페이지";
+async function savePdf(info, wc) {
+  if (!wc || wc.isDestroyed()) return;
+  try {
+    sendTo(info, "ui:notice", "📄 PDF로 저장하는 중...");
+    const data = await wc.printToPDF({ printBackground: true, pageSize: "A4", margins: { marginType: "default" } });
+    const file = path.join(app.getPath("downloads"), `${safeName(wc.getTitle())}_${stamp()}.pdf`);
+    fs.writeFileSync(file, data);
+    sendTo(info, "ui:notice", `📄 PDF로 저장했습니다 · 다운로드\\${path.basename(file)}`);
+    logger.log("INFO", "PDF 저장:", file);
+  } catch (e) { sendTo(info, "ui:notice", "PDF로 저장하지 못했습니다: " + e.message); }
+}
+// 스크롤해야 보이는 아래쪽까지 페이지 전체를 한 장의 그림으로 (크롬 개발자 도구의 '전체 크기 캡처'와 같음)
+async function captureFull(info, wc) {
+  if (!wc || wc.isDestroyed()) return;
+  const dbg = wc.debugger; let attached = false;
+  try {
+    if (!dbg.isAttached()) { dbg.attach("1.3"); attached = true; }
+    const m = await dbg.sendCommand("Page.getLayoutMetrics");
+    const cs = m.cssContentSize || m.contentSize;
+    const width = Math.ceil(cs.width), height = Math.min(Math.ceil(cs.height), 16000);
+    const r = await dbg.sendCommand("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } });
+    const buf = Buffer.from(r.data, "base64");
+    const file = path.join(app.getPath("downloads"), `전체캡처_${safeName(wc.getTitle())}_${stamp()}.png`);
+    fs.writeFileSync(file, buf);
+    try { clipboard.writeImage(nativeImage.createFromBuffer(buf)); } catch {}
+    sendTo(info, "ui:notice", `📸 페이지 전체를 캡처했습니다 (${width}×${height}) · 복사됨 · 저장: 다운로드\\${path.basename(file)}`);
+    logger.log("INFO", "전체 캡처:", file);
+  } catch (e) { sendTo(info, "ui:notice", "전체 캡처를 하지 못해 보이는 부분만 캡처합니다: " + e.message); captureTab(info, wc); }
+  finally { if (attached) { try { dbg.detach(); } catch {} } }
+}
+// 화면 속 화면: 페이지(안쪽 화면 포함)에서 가장 큰 동영상을 작은 창으로 띄워 다른 탭을 보면서 본다. 다시 누르면 닫힘
+async function togglePip(info, wc) {
+  if (!wc || wc.isDestroyed()) return;
+  const code = `(async () => {
+    if (document.pictureInPictureElement) { await document.exitPictureInPicture(); return "exit"; }
+    const v = [...document.querySelectorAll("video")].filter((x) => x.readyState > 0 && !x.disablePictureInPicture).sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight)[0];
+    if (!v) return "none";
+    await v.requestPictureInPicture(); return "ok";
+  })().catch((e) => "err:" + e.message)`;
+  let res = "none";
+  for (const f of [wc.mainFrame, ...wc.mainFrame.framesInSubtree.filter((x) => x !== wc.mainFrame)]) {
+    try { res = await f.executeJavaScript(code, true); } catch { continue; }
+    if (res !== "none") break;
+  }
+  sendTo(info, "ui:notice", res === "ok" ? "🖼 화면 속 화면으로 띄웠습니다. 다른 탭으로 가도 계속 보입니다." : res === "exit" ? "화면 속 화면을 닫았습니다." : res === "none" ? "이 페이지에서 재생 중인 동영상을 찾지 못했습니다. 동영상을 먼저 재생해 주세요." : "화면 속 화면을 열지 못했습니다: " + String(res).slice(4));
+}
+
 // ---------- 화면 캡처: 지금 보이는 페이지를 클립보드에 복사하고 다운로드 폴더에 PNG로 저장 ----------
 async function captureTab(info, wc) {
   try {
@@ -1598,7 +1653,15 @@ function pageCommand(info, key) {
 }
 
 // ---------- 마우스 오른쪽 버튼 메뉴 (크롬과 같은 항목) ----------
-const naverSearchUrl = (q) => "https://search.naver.com/search.naver?query=" + encodeURIComponent(q);
+// 크롬처럼 기본 검색 엔진 고르기 (주소창·새 탭·오른쪽 클릭 검색에 쓰임)
+const ENGINES = {
+  naver: ["네이버", "https://search.naver.com/search.naver?query="],
+  google: ["구글", "https://www.google.com/search?q="],
+  daum: ["다음", "https://search.daum.net/search?q="],
+  bing: ["빙", "https://www.bing.com/search?q="],
+};
+const engineId = () => (ENGINES[loadPrefs().searchEngine] ? loadPrefs().searchEngine : "naver");
+const naverSearchUrl = (q) => ENGINES[engineId()][1] + encodeURIComponent(q);
 let saveAsNext = new Set(); // "다른 이름으로 저장"을 고른 다운로드는 저장 위치를 묻는다
 function showContextMenu(info, wc, p, popupWin) {
   const items = [];
@@ -1638,7 +1701,7 @@ function showContextMenu(info, wc, p, popupWin) {
     const sel = p.selectionText.trim(), short = sel.length > 20 ? sel.slice(0, 20) + "…" : sel;
     items.push({ label: "복사", role: "copy" });
     if (http(sel) || /^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(sel)) items.push({ label: `'${short}'(으)로 이동`, click: () => openTab(http(sel) ? sel : "https://" + sel, true) });
-    else items.push({ label: `네이버에서 '${short}' 검색`, click: () => openTab(naverSearchUrl(sel), true) });
+    else items.push({ label: `${ENGINES[engineId()][0]}에서 '${short}' 검색`, click: () => openTab(naverSearchUrl(sel), true) });
     sep();
   }
   if (!items.length || (!p.linkURL && !p.isEditable && !p.selectionText && p.mediaType === "none")) {
@@ -1892,7 +1955,7 @@ async function askSavePassword(wc, win) {
     const { response } = await dialog.showMessageBox(win, {
       type: "question", title: "비밀번호 저장", noLink: true, defaultId: 0, cancelId: 1,
       message: c ? `${host}의 비밀번호를 업데이트할까요?` : `${host}의 비밀번호를 저장할까요?`,
-      detail: `아이디: ${p.username || "(없음)"}\n\n이 PC에만 암호화해서 저장되고, Claude에게는 전달되지 않습니다. 다음에 로그인 칸을 누르면 자동으로 채워집니다.`,
+      detail: `아이디: ${p.username || "(없음)"}\n\n이 PC에만 암호화해서 저장되고, AI에게는 전달되지 않습니다. 다음에 로그인 칸을 누르면 자동으로 채워집니다.`,
       buttons: c ? ["업데이트", "나중에"] : ["저장", "이번엔 안 함", "이 사이트는 저장 안 함"],
     });
     if (response === 0) pwStore.set(p.origin, p.username, p.password);
@@ -1997,6 +2060,7 @@ function aiExtras(label, tabId, meta) {
   aiNotify(label, tabId, meta);
   aiLogAdd(label, tabId, meta);
 }
+internal("searchUrl", (_e, q) => naverSearchUrl(String(q || "").slice(0, 2000)));
 internal("aiLogList", () => loadAiLog().slice(-1500));
 internal("aiLogClear", async (e) => { if (!(await confirmBox(e, "AI 작업 기록을 모두 지울까요?", "어느 AI가 언제 무엇을 했는지의 기록입니다.", "지우기"))) return false; aiLog = []; try { fs.writeFileSync(aiLogPath(), "[]"); } catch {} return true; });
 internal("aiLogGo", (_e, tabId, url) => {
@@ -2271,7 +2335,7 @@ internal("extRemove", async (e, id, name) => {
   await extensions.remove(id); return true;
 });
 internal("skillsRemove", async (e, name) => {
-  if (!(await confirmBox(e, `저장된 작업 「${name}」을(를) 지울까요?`, "지우면 Claude가 이 작업 순서를 더 이상 불러올 수 없습니다.", "지우기"))) return false;
+  if (!(await confirmBox(e, `저장된 작업 「${name}」을(를) 지울까요?`, "지우면 AI가 이 작업 순서를 더 이상 불러올 수 없습니다.", "지우기"))) return false;
   return skillStore.remove(name);
 });
 
@@ -2419,6 +2483,7 @@ ipcMain.handle("claude:abort", (_e, requestId) => {
 // 크롬 엔진의 내부 기록(SSL 연결 실패 등)이 까만 창에 쏟아지지 않게: 심각한 오류만 표시
 // (광고·추적 서버나 인증서가 맞지 않는 사이트 때문에 생기는 기록으로, 브라우저 동작과는 무관)
 app.commandLine.appendSwitch("log-level", "3");
+app.commandLine.appendSwitch("enable-blink-features", "MiddleClickAutoscroll"); // 크롬(윈도우)처럼 마우스 가운데 버튼으로 자동 스크롤
 
 // 한 번에 하나의 앱만 실행 (Claude 연결 스크립트가 앱을 또 띄워도 기존 창을 사용)
 if (!app.requestSingleInstanceLock()) {
@@ -2463,7 +2528,7 @@ if (!app.requestSingleInstanceLock()) {
         if (tabId) { const tt = tabMap.get(tabId); if (tt && !tt.wc.isDestroyed() && !tt.noThrottleSet) { tt.wc.setBackgroundThrottling(false); tt.noThrottleSet = true; } } // AI 작업 탭은 뒤에 있어도 느려지지 않게 (여러 AI 동시 작업)
         if (tabId) claudeTouched.set(tabId, Date.now()); // Claude가 조작 중인 탭에는 비밀번호를 자동으로 채우지 않는다
         if (tabId) { if (label) claudeWorking.set(tabId, label); else claudeWorking.delete(tabId); pushAllSoon(); }
-        if (target) sendTo(target, "mcp:activity", label);
+        if (target) sendTo(target, "mcp:activity", label, meta && meta.who ? whoName(meta.who) : "AI");
         try { aiExtras(label, tabId, meta); } catch (e) { logger.log("WARN", "AI 작업 부가 기능 오류:", e.message); }
       },
     });
