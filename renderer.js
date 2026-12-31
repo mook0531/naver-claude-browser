@@ -4,10 +4,19 @@ const MAX_CHARS = 200000; // 한 번에 보낼 페이지 텍스트 상한
 const HOME = "https://www.naver.com";
 const params = new URLSearchParams(location.search);
 const WIN_NO = params.get("win") || "1";
-let BASE_TITLE = "네이버 + Claude 브라우저" + (WIN_NO !== "1" ? ` · 창 ${WIN_NO}` : "");
+const INCOG = params.get("incog") === "1"; // 시크릿 창
+if (INCOG) {
+  document.documentElement.classList.add("incognito");
+  window.addEventListener("DOMContentLoaded", () => {
+    const b = document.createElement("span"); b.id = "incog-badge"; b.textContent = "🕶 시크릿";
+    b.title = "시크릿 창: 방문 기록·쿠키·로그인이 이 PC에 남지 않고, 시크릿 창을 모두 닫으면 지워집니다.\nAI와 확장 프로그램은 이 창의 탭을 보거나 조작할 수 없습니다.\n다운로드한 파일과 북마크는 남습니다.";
+    const tb = document.getElementById("tabbar"); tb.insertBefore(b, tb.firstChild);
+  });
+}
+let BASE_TITLE = (INCOG ? "🕶 시크릿 · " : "") + "네이버 + Claude 브라우저" + (WIN_NO !== "1" ? ` · 창 ${WIN_NO}` : "");
 document.title = BASE_TITLE;
 // 창 제목에 버전 표시 (어떤 버전이 깔렸는지 바로 보이게)
-window.api.version().then((v) => { BASE_TITLE = `네이버 + Claude 브라우저 v${v}` + (WIN_NO !== "1" ? ` · 창 ${WIN_NO}` : ""); if (!document.title.startsWith("🤖")) document.title = BASE_TITLE; });
+window.api.version().then((v) => { BASE_TITLE = (INCOG ? "🕶 시크릿 · " : "") + `네이버 + Claude 브라우저 v${v}` + (WIN_NO !== "1" ? ` · 창 ${WIN_NO}` : ""); if (!document.title.startsWith("🤖")) document.title = BASE_TITLE; });
 
 // ---------- 탭 ----------
 // 페이지는 main 프로세스가 탭마다 WebContentsView로 띄운다. 여기서는 탭 막대를 그리고, 페이지 자리의 위치를 알려준다.
@@ -309,8 +318,10 @@ function onEnterAfterIme(el, handler, needCtrl = false) {
 
 function goFromAddressBar() {
   urlDirty = false;
+  const pickTab = sgOpen && sgSel >= 0 && sgItems[sgSel] && sgItems[sgSel].tabId;
   const pick = suggestPick();  // 추천 목록에서 고른 항목이 있으면 그것
   closeSuggest();
+  if (pickTab) { window.api.switchToTab(pickTab); $("url").value = activeTab().url || ""; $("url").blur(); return; } // 크롬처럼 열린 탭으로 전환
   if (pick) { window.api.nav("load", pick); return; }
   const v = $("url").value.trim();
   if (!v) return;
@@ -362,15 +373,18 @@ function renderSuggest(typed) {
     box.appendChild(el);
   });
 }
+let engineName = "네이버";
 async function updateSuggest(inlineOk) {
+  window.api.searchEngine().then((n) => { engineName = n || "네이버"; }).catch(() => {});
   const typed = urlBox.value.slice(0, urlBox.selectionStart).trim();
   if (!typed) { closeSuggest(); return; }
   const req = ++sgReq;
   const found = await window.api.suggest(typed);
   if (req !== sgReq || document.activeElement !== urlBox) return; // 더 최근 입력이 있으면 버림
   sgItems = [
-    looksUrl(typed) ? { icon: "↗", label: `${typed} 열기` } : { icon: "🔍", label: `네이버에서 "${typed}" 검색` },
-    ...found.map((f) => ({ icon: f.type === "bookmark" ? "★" : "🕘", label: f.title, url: f.url })),
+    looksUrl(typed) ? { icon: "↗", label: `${typed} 열기` } : { icon: "🔍", label: `${engineName}에서 "${typed}" 검색` },
+    ...found.map((f) => f.type === "tab" ? { icon: "⇥", label: `${f.title || bareUrl(f.url)}  · 탭으로 전환`, url: f.url, tabId: f.tabId }
+      : { icon: f.type === "bookmark" ? "★" : "🕘", label: f.title, url: f.url }),
   ];
   sgSel = -1;
   // 크롬처럼 주소 앞부분이 맞으면 나머지를 미리 채움 (지우는 중이거나 한글 조합 중에는 하지 않음)

@@ -297,3 +297,14 @@ body.html-full #tabbar, body.html-full #toolbar, body.html-full #bookmarks, body
 #tab-search { width: 28px; height: 28px; border: 0; background: transparent; border-radius: 50%; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; margin-right: 4px; flex: none; }
 #tab-search:hover { background: rgba(0,0,0,.08); }
 #tab-search svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* 시크릿 창: 크롬처럼 어두운 창 테두리 */
+html.incognito { --frame: #202124; --toolbar: #35363a; --omni: #202124; --icon: #e8eaed; --text: #e8eaed; --tab-hover: #2d2e31; }
+html.incognito #tabbar { color: #e8eaed; }
+html.incognito #toolbar { border-bottom-color: #202124; }
+html.incognito #toolbar button, html.incognito #tabbar > button { color: #e8eaed; }
+html.incognito #toolbar svg, html.incognito #tabbar > button svg { stroke: #e8eaed; }
+html.incognito #url { background: #202124; color: #e8eaed; }
+html.incognito .tab:not(.active) { color: #bdc1c6; }
+html.incognito .tab.active { background: #35363a; color: #fff; }
+#incog-badge { align-self: center; margin: 0 8px 6px 2px; padding: 2px 10px; border-radius: 12px; background: #5f6368; color: #fff; font-size: 12px; white-space: nowrap; cursor: default; }

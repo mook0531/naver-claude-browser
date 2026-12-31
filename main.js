@@ -6,6 +6,7 @@ try { ({ setupExtensions } = require("./extensions")); } catch (e) { console.err
 let extensions = null; // 크롬 확장 프로그램 (app 준비 후)
 const path = require("path");
 const fs = require("fs");
+const crypto = require("crypto");
 const Anthropic = require("@anthropic-ai/sdk");
 const driver = require("./browser-driver");
 const { startMcpServer } = require("./mcp-server");
@@ -156,9 +157,33 @@ function displayUrl(u) {
 }
 const TAB_PRELOAD = path.join(__dirname, "tab-preload.js");
 const TAB_PREFS = { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: TAB_PRELOAD, plugins: true }; // plugins: PDF를 크롬처럼 탭 안에서 보기
+// ---------- 크롬처럼: 시크릿 창 (Ctrl+Shift+N) ----------
+// 디스크에 남지 않는 따로 된 세션: 방문 기록·쿠키·로그인·캐시가 남지 않고, 시크릿 창을 모두 닫으면 지워진다.
+// AI(Claude·ChatGPT 등)와 Playwright는 시크릿 탭을 보거나 조작할 수 없다. 확장 프로그램도 꺼진다(크롬 기본값과 같음).
+const INCOG = "ncb-incognito"; // "persist:"가 없으면 메모리에만 있는 세션
+let incogReady = false;
+function incogSession() {
+  const ses = session.fromPartition(INCOG);
+  if (!incogReady) {
+    incogReady = true;
+    ses.setUserAgent(session.defaultSession.getUserAgent(), "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7");
+    try { sitePerms.install(ses); } catch (e) { logger.log("WARN", "시크릿 창 권한 설정 실패:", e.message); }
+    try { installShoppingRoute(ses); } catch {}
+    try { installDownloads(ses, true); } catch {}
+  }
+  return ses;
+}
+const isIncogTab = (id) => { const t = tabMap.get(id); return !!(t && t.incog); };
+function incogClosedCheck() {
+  if (!incogReady || allWins().some((w) => w.incognito)) return;
+  const ses = session.fromPartition(INCOG);
+  ses.clearStorageData().catch(() => {}); ses.clearCache().catch(() => {}); ses.clearAuthCache().catch(() => {});
+  logger.log("INFO", "시크릿 창을 모두 닫아 시크릿 데이터를 지웠습니다");
+}
 
 // hidden: Claude가 숨어서 일하는 작업 창 (화면에 안 보이고 트레이 아이콘으로만 표시)
-function createWindow(url, { background = false, adoptTab = null, at = null, hidden = false } = {}) {
+function createWindow(url, { background = false, adoptTab = null, at = null, hidden = false, incognito = false } = {}) {
+  if (adoptTab && isIncogTab(adoptTab)) incognito = true; // 시크릿 탭을 끌어내면 시크릿 창으로
   // 일반 크롬처럼 보이도록 UA에서 Electron 표시 제거 (네이버가 PC 화면을 주도록)
   const ua = session.defaultSession.getUserAgent().replace(/\s?Electron\/\S+/, "").replace(/\s?naver-claude-browser\/\S+/, "");
   session.defaultSession.setUserAgent(ua, "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"); // 사이트가 한국어 화면을 주도록
@@ -175,7 +200,8 @@ function createWindow(url, { background = false, adoptTab = null, at = null, hid
     width: sb ? sb.width : width,
     height: sb ? sb.height : wa.height - shift,
     show: !background && !hidden, // Claude가 여는 창은 사용자의 작업을 가로채지 않게 포커스 없이 띄운다
-    title: "네이버 + Claude 브라우저",
+    title: incognito ? "시크릿 창 · 네이버 + Claude 브라우저" : "네이버 + Claude 브라우저",
+    ...(incognito ? { backgroundColor: "#35363a" } : {}),
     autoHideMenuBar: true, // 메뉴 막대는 숨기고(Alt로 표시) 단축키만 사용
     icon: path.join(__dirname, "assets", process.platform === "win32" ? "icon.ico" : "icon.png"),
     webPreferences: {
@@ -187,7 +213,7 @@ function createWindow(url, { background = false, adoptTab = null, at = null, hid
   });
   // 페이지 자리: 화면이 실제 위치를 알려주기 전까지 쓸 대략적인 값
   const [cw, ch] = win.getContentSize();
-  const info = { win, no: ++winSeq, activeTab: null, order: [], bounds: { x: 0, y: 112, width: cw, height: Math.max(100, ch - 112) }, claudeWork: hidden };
+  const info = { win, no: ++winSeq, activeTab: null, order: [], bounds: { x: 0, y: 112, width: cw, height: Math.max(100, ch - 112) }, claudeWork: hidden, incognito: !!incognito && !hidden };
   if (hidden) {
     win.webContents.setBackgroundThrottling(false);
     // 작업 창은 닫아도 꺼지지 않고 다시 숨는다 (트레이에서 다시 볼 수 있음). 브라우저를 끝낼 때만 닫힌다
@@ -198,6 +224,7 @@ function createWindow(url, { background = false, adoptTab = null, at = null, hid
   win.on("focus", () => { if (info.activeTab) setGlobalActive(info.activeTab); });
   win.on("closed", () => {
     wins.delete(win.id);
+    if (info.incognito) setTimeout(incogClosedCheck, 500);
     for (const id of info.order) { const t = tabMap.get(id); if (t && !t.wc.isDestroyed()) t.wc.close(); tabMap.delete(id); }
     if (!tabMap.has(globalActive)) {
       const f = BrowserWindow.getFocusedWindow();
@@ -207,7 +234,7 @@ function createWindow(url, { background = false, adoptTab = null, at = null, hid
   });
   win.webContents.on("console-message", (ev) => { if (ev.level === "error") logger.log("UI", `창 ${info.no}: ${ev.message} (${String(ev.sourceId).split("/").pop()}:${ev.lineNumber})`); });
   win.webContents.on("render-process-gone", (_e, d) => logger.log("ERROR", `창 ${info.no} 화면이 멈춤:`, d.reason));
-  win.loadFile(path.join(__dirname, "index.html"), { query: { win: String(info.no) } });
+  win.loadFile(path.join(__dirname, "index.html"), { query: { win: String(info.no), ...(info.incognito ? { incog: "1" } : {}) } });
   if (adoptTab && tabMap.has(adoptTab)) moveTab(adoptTab, info, 0); // 탭을 끌어내 만든 창
   else createTab(info, url || HOME, { activate: true, focus: background ? "none" : "page" }); // 첫 탭은 바로 만든다
   if (background && !hidden) win.showInactive();
@@ -224,7 +251,7 @@ function savePrefs(p) { fs.mkdirSync(path.dirname(prefsPath()), { recursive: tru
 const pwFeature = require("./playwright-feature").create({
   app, dialog, shell, BrowserWindow, webContents, loadPrefs, savePrefs, logger,
   broadcast: (ch, data) => { for (const w of allWins()) sendTo(w, ch, data); },
-  isTabWc: (wc) => !!tabIdOfWc(wc),
+  isTabWc: (wc) => !!tabIdOfWc(wc) && !isIncogTab(tabIdOfWc(wc)),
   closeTabOfWc: (wc) => { const id = tabIdOfWc(wc), t = id && tabMap.get(id), info = t && wins.get(t.winId); if (info) closeTab(info, id); },
   createTabForAutomation: async (url, { background, newWindow } = {}) => {
     const g = tabMap.get(globalActive);
@@ -269,9 +296,9 @@ function closeIfEmptyTab(wc) {
     for (const [id, t] of tabMap) if (t.wc === wc) { const info = wins.get(t.winId); if (info && info.order.length > 1) closeTab(info, id); }
   }, 300);
 }
-function installShoppingRoute() {
+function installShoppingRoute(ses = session.defaultSession) {
   const urls = ["*://shopping.naver.com/*", "*://*.shopping.naver.com/*", "*://smartstore.naver.com/*", "*://*.smartstore.naver.com/*", "*://brand.naver.com/*", "*://*.brand.naver.com/*", "*://accounts.google.com/*"];
-  session.defaultSession.webRequest.onBeforeRequest({ urls }, (details, callback) => {
+  ses.webRequest.onBeforeRequest({ urls }, (details, callback) => {
     // 대화창의 AI 화면(또는 거기서 연 로그인 창)에서 구글 로그인: 크롬으로 보내 봐야 크롬에만 로그인되므로, 대신 이메일 로그인 방법을 안내
     if (details.resourceType === "mainFrame" && isGoogleLogin(details.url) && details.webContents && sideWcInfo(details.webContents)) {
       const { info, popup } = sideWcInfo(details.webContents);
@@ -344,9 +371,9 @@ const winOf = (sender) => { const w = BrowserWindow.fromWebContents(sender); ret
 function setGlobalActive(id) {
   const t = tabMap.get(id);
   globalActive = id;
-  if (t && !t.wc.isDestroyed()) driver.setActive(id, t.wc);
+  if (t && !t.wc.isDestroyed() && !t.incog) driver.setActive(id, t.wc); // AI는 시크릿 탭을 '지금 탭'으로 잡지 않는다
 }
-const sendTo = (info, channel, data) => { if (info && !info.win.isDestroyed()) info.win.webContents.send(channel, data); };
+const sendTo = (info, channel, ...data) => { if (info && !info.win.isDestroyed()) info.win.webContents.send(channel, ...data); };
 const allWins = () => [...wins.values()].filter((w) => !w.win.isDestroyed());
 
 // 탭 막대를 그릴 정보를 화면에 보낸다
@@ -488,7 +515,7 @@ const restoreOn = () => loadPrefs().restoreSession !== false;
 function saveSession() {
   try {
     const urlOf = (t) => (t.sleeping ? t.sleeping.url : displayUrl(t.wc.getURL()) || "");
-    const list = allWins().filter((w) => !w.claudeWork && w.win.isVisible()).map((w) => {
+    const list = allWins().filter((w) => !w.claudeWork && !w.incognito && w.win.isVisible()).map((w) => {
       const ids = w.order.filter((id) => { const t = tabMap.get(id); return t && !t.wc.isDestroyed() && /^(https?:|browser:\/\/)/i.test(urlOf(t)); });
       const tabs = ids.map((id) => urlOf(tabMap.get(id)));
       const meta = ids.map((id) => { const t = tabMap.get(id); return { pinned: !!t.pinned, group: t.group || null }; });
@@ -725,11 +752,11 @@ function createTab(info, url = HOME, { activate = true, focus = "page", index, a
   const id = "tab-" + (++tabSeq);
   const view = adopt
     ? new WebContentsView({ webContents: adopt.webContents, webPreferences: adopt.webPreferences })
-    : new WebContentsView({ webPreferences: TAB_PREFS });
+    : new WebContentsView({ webPreferences: info.incognito ? (incogSession(), { ...TAB_PREFS, partition: INCOG }) : TAB_PREFS });
   const wc = view.webContents;
-  tabMap.set(id, { view, wc, winId: info.win.id });
+  tabMap.set(id, { view, wc, winId: info.win.id, incog: !!info.incognito });
   if (info.claudeWork) wc.setBackgroundThrottling(false); // 화면에 안 보여도 느려지지 않게
-  if (extensions) extensions.ext.addTab(wc, info.win); // 확장 프로그램이 이 탭을 알게
+  if (extensions && !info.incognito) extensions.ext.addTab(wc, info.win); // 확장 프로그램이 이 탭을 알게 (시크릿 창에서는 끔)
   // 탭은 다른 창으로 옮겨질 수 있으므로(탭 끌어내기) 항상 지금 속한 창을 쓴다
   const cur = () => { const t = tabMap.get(id); return (t && wins.get(t.winId)) || info; };
   if (typeof index === "number") info.order.splice(index, 0, id); else info.order.push(id);
@@ -767,10 +794,10 @@ function createTab(info, url = HOME, { activate = true, focus = "page", index, a
   wc.on("enter-html-full-screen", () => { const i = cur(); i.htmlFull = id; i.win.setFullScreen(true); sendTo(i, "ui:html-full", true); setTimeout(() => layout(i), 300); });
   wc.on("leave-html-full-screen", () => { const i = cur(); i.htmlFull = null; i.win.setFullScreen(false); sendTo(i, "ui:html-full", false); setTimeout(() => layout(i), 300); });
   // 방문 기록 (주소창 자동완성용)
-  wc.on("did-navigate", (_e, u) => recordVisit(u, ""));
+  wc.on("did-navigate", (_e, u) => { if (!isIncogTab(id)) recordVisit(u, ""); });
   // 사이트 아이콘 (북마크 막대·메뉴용): 사이트(origin)별로 실제 아이콘 주소를 기억
   wc.on("page-favicon-updated", (_e, icons) => { try { if (icons && icons[0]) rememberFavicon(new URL(wc.getURL()).origin, icons[0]); } catch {} });
-  wc.on("page-title-updated", (_e, title) => recordVisit(wc.getURL(), title, false));
+  wc.on("page-title-updated", (_e, title) => { if (!isIncogTab(id)) recordVisit(wc.getURL(), title, false); });
   // 페이지 안 Ctrl+클릭 등으로 생긴 포커스 이동 시 Claude 대상도 맞춘다
   wc.on("focus", () => { if (cur().activeTab === id) setGlobalActive(id); });
   wc.on("render-process-gone", (_e, d) => logger.log("ERROR", `${id} 페이지가 멈춤:`, d.reason, wc.getURL()));
@@ -789,7 +816,7 @@ function activateTab(info, id, { focus = "page" } = {}) {
   // 접힌 그룹의 탭을 열면 그룹을 펼친다
   const g = tabMap.get(id).group; if (g && info.groups && info.groups[g] && info.groups[g].collapsed) info.groups[g].collapsed = false;
   info.activeTab = id;
-  if (extensions && tabMap.get(id)) extensions.ext.selectTab(tabMap.get(id).wc);
+  if (extensions && tabMap.get(id) && !tabMap.get(id).incog) extensions.ext.selectTab(tabMap.get(id).wc);
   for (const tid of info.order) { const t = tabMap.get(tid); if (t) t.view.setVisible(tid === id); }
   layout(info);
   // 이 창을 보고 있거나, Claude가 이 창에서 일하던 중이면 Claude의 대상 탭도 바꾼다
@@ -805,7 +832,7 @@ function closeTab(info, id) {
   const t = tabMap.get(id);
   if (!t) return;
   const i = info.order.indexOf(id);
-  if (!t.wc.isDestroyed() && t.wc.getURL()) { closedTabs.push({ url: t.sleeping ? t.sleeping.url : displayUrl(t.wc.getURL()), winId: info.win.id, index: i }); if (closedTabs.length > 25) closedTabs.shift(); }
+  if (!t.incog && !t.wc.isDestroyed() && t.wc.getURL()) { closedTabs.push({ url: t.sleeping ? t.sleeping.url : displayUrl(t.wc.getURL()), winId: info.win.id, index: i }); if (closedTabs.length > 25) closedTabs.shift(); }
   info.order.splice(i, 1);
   tabMap.delete(id);
   claudeWorking.delete(id);
@@ -830,6 +857,7 @@ function reopenClosedTab(info) {
 function moveTab(id, target, index) {
   const t = tabMap.get(id);
   if (!t) return;
+  if (!!t.incog !== !!(target && target.incognito)) return; // 시크릿 탭과 일반 탭은 서로의 창으로 옮길 수 없다 (크롬과 같음)
   const src = wins.get(t.winId);
   if (src === target) {
     const o = src.order, from = o.indexOf(id);
@@ -848,7 +876,7 @@ function moveTab(id, target, index) {
     if (src.htmlFull === id) src.htmlFull = null;
   }
   t.winId = target.win.id;
-  if (extensions) extensions.ext.addTab(t.wc, target.win); // 확장 프로그램에도 옮긴 창을 알림
+  if (extensions && !t.incog) extensions.ext.addTab(t.wc, target.win); // 확장 프로그램에도 옮긴 창을 알림
   target.order.splice(Math.max(0, Math.min(index, target.order.length)), 0, id);
   target.win.contentView.addChildView(t.view);
   activateTab(target, id);
@@ -896,6 +924,7 @@ ipcMain.on("ui:app-menu", (e, x, y) => {
   Menu.buildFromTemplate([
     { label: "새 탭", accelerator: "CmdOrCtrl+T", click: () => createTab(info, NEWTAB, { focus: "address" }) },
     { label: "새 창", accelerator: "CmdOrCtrl+N", click: () => createWindow() },
+    { label: "새 시크릿 창", accelerator: "CmdOrCtrl+Shift+N", click: () => createWindow(NEWTAB, { incognito: true }) },
     { type: "separator" },
     { label: "비밀번호 관리자", click: cmd("passwords") },
     { label: "저장된 작업 (Claude)", click: cmd("skills") },
@@ -1010,7 +1039,7 @@ const currentWin = () => { const t = tabMap.get(globalActive); return (t && wins
 const winOfTab = (id) => { const t = tabMap.get(id); if (!t) throw new Error(id + " 탭이 없습니다. list_tabs로 확인하세요."); return wins.get(t.winId); };
 
 driver.setTabs({
-  list: () => [...tabMap.entries()].filter(([, t]) => !t.wc.isDestroyed() && wins.has(t.winId))
+  list: () => [...tabMap.entries()].filter(([, t]) => !t.incog && !t.wc.isDestroyed() && wins.has(t.winId))
     .sort(([a], [b]) => Number(a.split("-")[1]) - Number(b.split("-")[1]))
     .map(([id, t]) => ({ tab_id: id, window: wins.get(t.winId).no, title: t.sleeping ? t.sleeping.title : t.wc.getTitle(), url: t.sleeping ? t.sleeping.url : t.wc.getURL(), active: id === globalActive, shown: wins.get(t.winId).activeTab === id })),
   windowCount: () => allWins().length,
@@ -1081,7 +1110,23 @@ function suggest(q) {
   }
   return out.sort((a, b) => b.score - a.score).slice(0, 8);
 }
-ipcMain.handle("suggest", (_e, q) => suggest(q));
+// 크롬처럼: 주소창에 친 말과 맞는 열린 탭은 '탭으로 전환'으로 먼저 보여 준다 (같은 종류의 창 — 일반/시크릿 — 끼리만)
+ipcMain.handle("suggest", (e, q) => {
+  const info = winOf(e.sender), k = String(q || "").trim().toLowerCase();
+  const tabs = !k || k.length < 2 ? [] : [...tabMap.entries()].filter(([id, t]) => {
+    const w = wins.get(t.winId);
+    if (!w || w.claudeWork || t.wc.isDestroyed() || !!w.incognito !== !!(info && info.incognito) || (info && id === info.activeTab)) return false;
+    const u = t.sleeping ? t.sleeping.url : t.wc.getURL(), ti = t.sleeping ? t.sleeping.title : t.wc.getTitle();
+    return /^https?:/i.test(u) && (ti.toLowerCase().includes(k) || u.toLowerCase().replace(/^https?:\/\/(www\.)?/, "").includes(k));
+  }).slice(0, 3).map(([id, t]) => ({ type: "tab", tabId: id, title: t.sleeping ? t.sleeping.title : t.wc.getTitle(), url: t.sleeping ? t.sleeping.url : t.wc.getURL() }));
+  const rest = (info && info.incognito) ? suggest(q).filter((f) => f.type === "bookmark") : suggest(q); // 시크릿 창에서는 방문 기록 추천을 보이지 않음
+  return [...tabs, ...rest.filter((f) => !tabs.some((t) => t.url === f.url))];
+});
+ipcMain.handle("search:engine", () => ENGINES[engineId()][0]);
+ipcMain.on("tabs:switch-to", (_e, tabId) => {
+  const t = tabMap.get(tabId), w = t && wins.get(t.winId); if (!w) return;
+  if (w.win.isMinimized()) w.win.restore(); w.win.show(); w.win.focus(); activateTab(w, tabId);
+});
 ipcMain.handle("history:clear", () => { history = {}; saveHistorySoon(); return true; });
 // 추천 목록이 열려 있는 동안: 페이지를 그림으로 찍어 보여주고 실제 페이지는 잠깐 숨긴다 (목록이 페이지에 가려지지 않게)
 ipcMain.handle("ui:overlay", async (e, open) => {
@@ -1461,6 +1506,7 @@ function buildMenu() {
     { label: "파일", submenu: [
       { label: "새 탭", accelerator: "CmdOrCtrl+T", click: shortcut("new") },
       { label: "새 창", accelerator: "CmdOrCtrl+N", click: () => createWindow() },
+      { label: "새 시크릿 창", accelerator: "CmdOrCtrl+Shift+N", click: () => createWindow(NEWTAB, { incognito: true }) },
       { label: "탭 닫기", accelerator: "CmdOrCtrl+W", click: shortcut("close") },
       { label: "탭 닫기", accelerator: "CmdOrCtrl+F4", click: shortcut("close"), visible: false },
       { label: "닫은 탭 다시 열기", accelerator: "CmdOrCtrl+Shift+T", click: shortcut("reopen") },
@@ -1666,14 +1712,41 @@ const ENGINES = {
 const engineId = () => (ENGINES[loadPrefs().searchEngine] ? loadPrefs().searchEngine : "naver");
 const naverSearchUrl = (q) => ENGINES[engineId()][1] + encodeURIComponent(q);
 let saveAsNext = new Set(); // "다른 이름으로 저장"을 고른 다운로드는 저장 위치를 묻는다
+// 크롬처럼 16자리 강력한 비밀번호 (헷갈리는 글자 0/O, 1/l/I 제외, 대·소문자·숫자·기호 모두 포함)
+function strongPassword() {
+  const sets = ["ABCDEFGHJKLMNPQRSTUVWXYZ", "abcdefghijkmnopqrstuvwxyz", "23456789", "!@#$%^&*-_=+?"];
+  const all = sets.join(""), pick = (s) => s[crypto.randomInt(s.length)];
+  const chars = sets.map(pick); while (chars.length < 16) chars.push(pick(all));
+  for (let i = chars.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [chars[i], chars[j]] = [chars[j], chars[i]]; }
+  return chars.join("");
+}
 function showContextMenu(info, wc, p, popupWin) {
   const items = [];
   const sep = () => { if (items.length && items[items.length - 1].type !== "separator") items.push({ type: "separator" }); };
   const openTab = (u, activate = false) => { if (!routeShopping(u, wc)) createTab(info, u, { activate, index: info.order.indexOf(info.activeTab) + 1 }); };
   const http = (u) => /^https?:/i.test(u || "");
+  // 크롬처럼: 맞춤법이 틀린 낱말에 오른쪽 클릭 → 고칠 말 제안
+  if (p.isEditable && p.misspelledWord) {
+    const sug = (p.dictionarySuggestions || []).slice(0, 6);
+    if (sug.length) for (const s of sug) items.push({ label: s, click: () => wc.replaceMisspelling(s) });
+    else items.push({ label: "맞춤법 제안 없음", enabled: false });
+    items.push({ label: `'${p.misspelledWord.slice(0, 20)}' 사전에 추가`, click: () => { try { wc.session.addWordToSpellCheckerDictionary(p.misspelledWord); } catch {} } });
+    sep();
+  }
+  // 크롬처럼: 비밀번호 칸에서 '강력한 비밀번호 생성' (사용자가 직접 누를 때만. 가입·변경을 마치면 저장할지 물어봄)
+  if (p.isEditable && p.formControlType === "input-password" && http(wc.getURL())) {
+    items.push({ label: "🔑 강력한 비밀번호 생성해서 넣기", click: () => {
+      const pw = strongPassword();
+      wc.selectAll(); wc.insertText(pw);
+      clipboard.writeText(pw); setTimeout(() => { if (clipboard.readText() === pw) clipboard.writeText(""); }, 60000); // 1분 뒤 클립보드에서 지움
+      sendTo(info, "ui:notice", "🔑 강력한 비밀번호를 넣고 복사해 두었습니다(1분 뒤 클립보드에서 지워짐). 가입·변경을 마치면 저장할지 물어봅니다.");
+    } });
+    sep();
+  }
   if (http(p.linkURL)) {
     items.push({ label: "새 탭에서 링크 열기", click: () => openTab(p.linkURL) });
-    items.push({ label: "새 창에서 링크 열기", click: () => { if (!routeShopping(p.linkURL, wc)) createWindow(p.linkURL); } });
+    items.push({ label: info.incognito ? "새 시크릿 창에서 링크 열기" : "새 창에서 링크 열기", click: () => { if (!routeShopping(p.linkURL, wc)) createWindow(p.linkURL, { incognito: !!info.incognito }); } });
+    if (!info.incognito) items.push({ label: "시크릿 창에서 링크 열기", click: () => { if (!routeShopping(p.linkURL, wc)) createWindow(p.linkURL, { incognito: true }); } });
     items.push({ label: "링크를 크롬(기본 브라우저)에서 열기", click: () => shell.openExternal(p.linkURL) });
     sep();
     items.push({ label: "다른 이름으로 링크 저장...", click: () => { saveAsNext.add(p.linkURL); wc.downloadURL(p.linkURL); } });
@@ -1875,7 +1948,7 @@ function dlPublic() { return loadDownloads().map((d) => ({ ...d, exists: d.state
 function saveDownloadsSoon(now) {
   clearTimeout(dlTimer);
   const run = () => {
-    try { fs.mkdirSync(path.dirname(dlPath()), { recursive: true }); fs.writeFileSync(dlPath(), JSON.stringify(loadDownloads().slice(0, 300))); } catch {}
+    try { fs.mkdirSync(path.dirname(dlPath()), { recursive: true }); fs.writeFileSync(dlPath(), JSON.stringify(loadDownloads().filter((d) => !d.incog).slice(0, 300))); } catch {} // 시크릿 창 다운로드는 목록 파일에 남기지 않음
     const list = dlPublic();
     for (const wc of webContents.getAllWebContents()) if (!wc.isDestroyed() && wc.getURL().startsWith(PAGES_BASE + "downloads.html")) wc.send("internal:downloads", list);
     const active = list.filter((d) => d.state === "progressing");
@@ -1891,14 +1964,14 @@ function uniquePath(dir, name) {
   while (fs.existsSync(p) || taken.has(p)) p = path.join(dir, `${base} (${n++})${ext}`);
   return p;
 }
-function installDownloads() {
-  session.defaultSession.on("will-download", (_e, item, wc) => {
+function installDownloads(ses = session.defaultSession, incog = false) {
+  ses.on("will-download", (_e, item, wc) => {
     const url = item.getURL();
     const askWhere = saveAsNext.delete(url);
     if (askWhere) item.setSaveDialogOptions({ title: "다른 이름으로 저장", defaultPath: path.join(app.getPath("downloads"), item.getFilename()) });
     else item.setSavePath(uniquePath(app.getPath("downloads"), item.getFilename()));
     const d = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), filename: item.getFilename(), url, path: item.getSavePath(),
-      state: "progressing", received: 0, total: item.getTotalBytes(), start: Date.now(), paused: false };
+      state: "progressing", received: 0, total: item.getTotalBytes(), start: Date.now(), paused: false, ...(incog ? { incog: true } : {}) };
     loadDownloads().unshift(d);
     dlItems.set(d.id, item);
     const info = wc && tabIdOfWc(wc) ? wins.get(tabMap.get(tabIdOfWc(wc)).winId) : null;
@@ -2120,7 +2193,7 @@ let siteZoom = null;
 const zoomHost = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.host : null; } catch { return null; } };
 const loadZoom = () => { if (!siteZoom) { try { siteZoom = JSON.parse(fs.readFileSync(zoomPath(), "utf8")); } catch { siteZoom = {}; } } return siteZoom; };
 function rememberZoom(wc, f) {
-  const h = zoomHost(wc.getURL()); if (!h) return;
+  const h = zoomHost(wc.getURL()); if (!h || isIncogTab(tabIdOfWc(wc))) return; // 시크릿 창의 확대는 기억하지 않음
   const z = loadZoom();
   if (Math.abs(f - 1) < 0.001) delete z[h]; else z[h] = f;
   try { fs.writeFileSync(zoomPath(), JSON.stringify(z)); } catch {}
