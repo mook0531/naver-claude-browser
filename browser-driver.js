@@ -1,6 +1,6 @@
 // 브라우저 조작 모듈: 탭의 페이지(WebContentsView)를 코드로 움직인다.
 // MCP 서버(mcp-server.js)가 이 함수들을 Claude의 도구로 노출한다.
-const MAX_TEXT = 40000; // 한 번에 Claude에게 돌려줄 페이지 글자 수 상한
+const MAX_TEXT = 100000; // 한 번에 돌려줄 기본 글자 수 (넘으면 나눠 주고 이어 읽기)
 
 const { AsyncLocalStorage } = require("async_hooks");
 
@@ -139,7 +139,8 @@ function cap(text, label = "페이지", offset = 0, size = MAX_TEXT, tool = "get
   if (offset === 0 && total <= size) return text;
   let end = Math.min(total, offset + size);
   if (end < total) { const nl = text.lastIndexOf("\n", end); if (nl > offset + size * 0.8) end = nl + 1; } // 줄 중간에서 끊지 않게
-  const head = offset > 0 ? `(${label} 전체 ${total.toLocaleString()}자 중 ${(offset + 1).toLocaleString()}~${end.toLocaleString()}자)\n` : "";
+  // 이어 읽기 위치를 맨 앞에도 적는다: AI 앱이 긴 결과의 뒷부분을 잘라도 다음 위치를 알 수 있게
+  const head = `(${label} 전체 ${total.toLocaleString()}자 중 ${(offset + 1).toLocaleString()}~${end.toLocaleString()}자${end < total ? ` · 다음은 ${tool}(offset=${end})` : " · 끝까지"})\n`;
   const tail = end < total
     ? `\n\n…(${label} 전체 ${total.toLocaleString()}자 중 ${end.toLocaleString()}자까지 읽었습니다. 나머지는 ${tool}(offset=${end})로 이어서 읽으세요.)`
     : `\n\n(${label} 끝)`;

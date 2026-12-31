@@ -153,8 +153,8 @@ function buildServer(onActivity, sid) {
   tool("get_page_text",
     "현재 페이지에 보이는 글을 돌려줍니다 (기사, 검색 결과, 매물 목록 읽기에 적합). " +
     "긴 페이지에서 일부만 필요하면 contains에 낱말을 쉼표로 나눠 주세요(예: '전용면적,매매가'). 그 낱말이 든 줄만 돌려줘 빠릅니다. " +
-    "글이 길면 한 번에 max_chars자(기본 4만)씩 나눠 주고 끝에 다음 offset을 알려 줍니다. 그 offset으로 다시 부르면 잘림 없이 끝까지 읽을 수 있습니다.",
-    { contains: z.string().optional().describe("이 낱말들(쉼표로 구분)이 들어 있는 줄만"), max_chars: z.number().int().min(200).max(200000).optional().describe("한 번에 받을 글자 수 (기본 40000, 최대 200000)"), offset: z.number().int().min(0).optional().describe("이어 읽기: 앞 결과 끝에 적힌 offset") },
+    "글이 길면 한 번에 max_chars자(기본 10만)씩 나눠 주고 끝에 다음 offset을 알려 줍니다. 그 offset으로 다시 부르면 잘림 없이 끝까지 읽을 수 있습니다.",
+    { contains: z.string().optional().describe("이 낱말들(쉼표로 구분)이 들어 있는 줄만"), max_chars: z.number().int().min(200).max(1000000).optional().describe("한 번에 받을 글자 수 (기본 100000, 최대 1000000). 결과가 잘려 보이면 줄이세요"), offset: z.number().int().min(0).optional().describe("이어 읽기: 앞 결과 끝에 적힌 offset") },
     (a) => `📖 페이지 읽는 중${a.contains ? ": " + a.contains : ""}`, (a) => b.getPageText(a.contains, a.max_chars, a.offset), true);
 
   tool("wait_for", "글자가 화면에 나타날 때까지(gone=true면 사라질 때까지) 기다립니다. 검색·저장 뒤 결과를 기다릴 때 고정 시간 대신 쓰세요.",
