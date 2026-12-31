@@ -109,7 +109,7 @@ const ready = () => {
   const c = ctx();
   if (c && isPaused(c.sid)) throw new Error(PAUSED_MSG); // 사용자가 멈춤을 누르면 진행 중인 작업도 다음 동작에서 멈춘다
   const w = c ? c.wc : wc;
-  if (!w || w.isDestroyed()) throw new Error(c ? "이 대화의 작업 탭이 닫혔습니다. 다시 요청하면 새 탭에서 이어서 합니다." : "브라우저 창이 열려 있지 않습니다. N브라우저(네이버 + Claude 브라우저)를 실행하세요.");
+  if (!w || w.isDestroyed()) throw new Error(c ? "이 대화의 작업 탭이 닫혔습니다. 다시 요청하면 새 탭에서 이어서 합니다." : "브라우저 창이 열려 있지 않습니다. NR브라우저(네이버 + Claude 브라우저)를 실행하세요.");
   return w;
 };
 // 앱이 막 켜졌을 때는 첫 탭이 준비될 때까지 잠깐 기다린다 (최대 15초)

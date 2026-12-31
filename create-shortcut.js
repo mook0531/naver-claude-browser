@@ -7,14 +7,14 @@ const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 
-const NAME = "N브라우저";
-const OLD_NAMES = ["네이버 Claude 브라우저"]; // 예전 바로가기 이름 (새 이름으로 바꾸면서 지움)
+const NAME = "NR브라우저";
+const OLD_NAMES = ["네이버 Claude 브라우저", "N브라우저"]; // 예전 바로가기 이름 (새 이름으로 바꾸면서 지움)
 const appDir = __dirname;
 let electronExe;
 try {
   electronExe = require(path.join(appDir, "node_modules", "electron")); // electron 실행 파일 경로
 } catch {}
-try { electronExe = require(path.join(appDir, "brand.js")).launchExe(appDir) || electronExe; } catch {} // 작업 관리자에 'N브라우저'로 보이는 실행 파일
+try { electronExe = require(path.join(appDir, "brand.js")).launchExe(appDir) || electronExe; } catch {} // 작업 관리자에 'NR브라우저'로 보이는 실행 파일
 if (!electronExe || !fs.existsSync(electronExe)) {
   console.error("[오류] 브라우저가 아직 설치되지 않았습니다. 먼저 '실행(Windows).bat'을 한 번 실행하세요.");
   process.exit(1);
@@ -34,7 +34,7 @@ foreach ($dir in $targets) {
   $lnk.Arguments = ${q('"' + appDir + '"')}
   $lnk.WorkingDirectory = ${q(appDir)}
   $lnk.IconLocation = ${q(icon + ",0")}
-  $lnk.Description = ${q("N브라우저 · 네이버를 보면서 AI와 함께 쓰는 브라우저")}
+  $lnk.Description = ${q("NR브라우저 · 네이버를 보면서 AI와 함께 쓰는 브라우저")}
   $lnk.Save()
   Write-Output ("OK " + $lnk.FullName)
   foreach ($old in @(${OLD_NAMES.map((n) => q(n + ".lnk")).join(", ")})) { $p = Join-Path $dir $old; if (Test-Path $p) { Remove-Item $p -Force } }

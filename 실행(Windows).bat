@@ -19,7 +19,10 @@ if not exist "node_modules\electron\dist\electron.exe" call node scripts\install
 if not exist "node_modules\electron\dist\electron.exe" goto noelectron
 
 :run
-echo Starting N Browser...
+echo Starting NR Browser...
+rem Tool that writes the name "NR-Browser" and the orange icon into NRBrowser.exe (installed by npm)
+if not exist "node_modules\rcedit\bin\rcedit-x64.exe" call npm install --no-audit --no-fund
+node scripts\brand-exe.js
 rem Use NBrowser.exe (shows as "N-Browser" with the orange icon in Task Manager) when it is ready, else electron.exe.
 set "NBEXE=node_modules\electron\dist\electron.exe"
 for /f "delims=" %%i in ('node scripts\launch-exe.js') do set "NBEXE=%%i"

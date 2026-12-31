@@ -21,7 +21,7 @@ let skills = null; // startMcpServer에서 만든다
 const DEFAULT_PORT = 39217;
 
 const INSTRUCTIONS =
-  "이 서버는 사용자의 컴퓨터에서 열려 있는 'N브라우저'(네이버 + Claude 브라우저) 창을 조작합니다. " +
+  "이 서버는 사용자의 컴퓨터에서 열려 있는 'NR브라우저'(네이버 + Claude 브라우저) 창을 조작합니다. " +
   "네이버 검색, 네이버 뉴스/블로그/카페, 네이버 부동산(land.naver.com) 정보가 필요하면 웹 검색 도구 대신 반드시 이 서버의 도구를 사용하세요. " +
   "네이버 쇼핑 가격·상품 정보는 브라우저로 쇼핑 페이지를 열지 말고 naver_shopping_search(공식 API)를 쓰세요. " +
   "사용자는 같은 화면을 실시간으로 보고 있습니다. " +

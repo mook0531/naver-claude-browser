@@ -96,9 +96,9 @@ async function ensureApp() {
   return launching;
 }
 
-// N브라우저 실행 파일(NBrowser.exe: 이름·주황 아이콘을 넣은 복사본)이 지금 엔진 버전과 맞으면 그것을, 아니면 electron 실행 파일을 쓴다
+// NR브라우저 실행 파일(NRBrowser.exe: 이름·주황 아이콘을 넣은 복사본)이 지금 엔진 버전과 맞으면 그것을, 아니면 electron 실행 파일을 쓴다
 const nbExe = (appDir, fallback) => { try { const d = path.join(appDir, "node_modules", "electron", "dist");
-  if (process.platform === "win32" && fs.existsSync(path.join(d, "NBrowser.exe")) && fs.readFileSync(path.join(d, "NBrowser.stamp"), "utf8").split("|")[0] === fs.readFileSync(path.join(d, "version"), "utf8").trim()) return path.join(d, "NBrowser.exe");
+  if (process.platform === "win32" && fs.existsSync(path.join(d, "NRBrowser.exe")) && fs.readFileSync(path.join(d, "NRBrowser.stamp"), "utf8").split("|")[0] === fs.readFileSync(path.join(d, "version"), "utf8").trim()) return path.join(d, "NRBrowser.exe");
 } catch {} return fallback; };
 async function forward(message) {
   let info = await ensureApp();

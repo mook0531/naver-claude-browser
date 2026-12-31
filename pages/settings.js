@@ -33,4 +33,4 @@ function render() {
 })();
 api.on("perms", (items) => { cache = items; render(); });
 $("q").oninput = render;
-$("test").onclick = () => { new Notification("N브라우저", { body: "알림이 이렇게 표시됩니다 🔔" }); };
+$("test").onclick = () => { new Notification("NR브라우저", { body: "알림이 이렇게 표시됩니다 🔔" }); };
