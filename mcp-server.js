@@ -152,9 +152,10 @@ function buildServer(onActivity, sid) {
 
   tool("get_page_text",
     "현재 페이지에 보이는 글을 돌려줍니다 (기사, 검색 결과, 매물 목록 읽기에 적합). " +
-    "긴 페이지에서 일부만 필요하면 contains에 낱말을 쉼표로 나눠 주세요(예: '전용면적,매매가'). 그 낱말이 든 줄만 돌려줘 빠릅니다.",
-    { contains: z.string().optional().describe("이 낱말들(쉼표로 구분)이 들어 있는 줄만"), max_chars: z.number().int().min(200).max(40000).optional() },
-    (a) => `📖 페이지 읽는 중${a.contains ? ": " + a.contains : ""}`, (a) => b.getPageText(a.contains, a.max_chars), true);
+    "긴 페이지에서 일부만 필요하면 contains에 낱말을 쉼표로 나눠 주세요(예: '전용면적,매매가'). 그 낱말이 든 줄만 돌려줘 빠릅니다. " +
+    "글이 길면 한 번에 max_chars자(기본 4만)씩 나눠 주고 끝에 다음 offset을 알려 줍니다. 그 offset으로 다시 부르면 잘림 없이 끝까지 읽을 수 있습니다.",
+    { contains: z.string().optional().describe("이 낱말들(쉼표로 구분)이 들어 있는 줄만"), max_chars: z.number().int().min(200).max(200000).optional().describe("한 번에 받을 글자 수 (기본 40000, 최대 200000)"), offset: z.number().int().min(0).optional().describe("이어 읽기: 앞 결과 끝에 적힌 offset") },
+    (a) => `📖 페이지 읽는 중${a.contains ? ": " + a.contains : ""}`, (a) => b.getPageText(a.contains, a.max_chars, a.offset), true);
 
   tool("wait_for", "글자가 화면에 나타날 때까지(gone=true면 사라질 때까지) 기다립니다. 검색·저장 뒤 결과를 기다릴 때 고정 시간 대신 쓰세요.",
     { text: z.string(), gone: z.boolean().optional(), timeout_sec: z.number().min(1).max(60).optional().describe("기본 10초") },
@@ -205,8 +206,8 @@ function buildServer(onActivity, sid) {
   tool("read_page",
     "현재 페이지의 요소 목록을 [ref_N] 번호와 함께 돌려줍니다. 클릭·입력할 요소를 찾을 때 쓰세요. " +
     "filter: 생략=화면에 보이는 요소, interactive=누를 수 있는 요소만, all=화면 밖 포함. ref를 주면 그 요소 안쪽만 읽습니다.",
-    { filter: z.enum(["interactive", "all"]).optional(), ref: z.string().optional(), depth: z.number().int().min(1).max(40).optional() },
-    () => "🧭 화면 구조 읽는 중", (a) => b.readPage(a.filter, a.ref, a.depth), true);
+    { filter: z.enum(["interactive", "all"]).optional(), ref: z.string().optional(), depth: z.number().int().min(1).max(40).optional(), offset: z.number().int().min(0).optional().describe("목록이 길 때 이어 읽기: 앞 결과 끝에 적힌 offset") },
+    () => "🧭 화면 구조 읽는 중", (a) => b.readPage(a.filter, a.ref, a.depth, a.offset), true);
 
   tool("find", "설명에 맞는 요소를 찾아 [ref_N] 번호와 함께 최대 20개 돌려줍니다. 예: '검색창', '매매 탭', '더보기 버튼'.",
     { query: z.string() }, (a) => `🔍 찾는 중: ${a.query}`, (a) => b.find(a.query), true);

@@ -132,9 +132,18 @@ async function settle(timeoutMs = 15000) {
   await sleep(150); // 화면 그리기 여유
 }
 
-function cap(text, label = "페이지") {
-  if (text.length <= MAX_TEXT) return text;
-  return text.slice(0, MAX_TEXT) + `\n\n…(${label}가 길어 ${MAX_TEXT.toLocaleString()}자에서 잘렸습니다. 필요한 부분이 더 있으면 스크롤하거나 범위를 좁혀 다시 읽으세요.)`;
+// 긴 글은 잘라 버리지 않고 나눠서 준다: offset부터 size자까지, 끝에 '이어서 읽기' 위치를 알려 준다
+function cap(text, label = "페이지", offset = 0, size = MAX_TEXT, tool = "get_page_text") {
+  const total = text.length;
+  offset = Math.max(0, Math.min(offset | 0, total));
+  if (offset === 0 && total <= size) return text;
+  let end = Math.min(total, offset + size);
+  if (end < total) { const nl = text.lastIndexOf("\n", end); if (nl > offset + size * 0.8) end = nl + 1; } // 줄 중간에서 끊지 않게
+  const head = offset > 0 ? `(${label} 전체 ${total.toLocaleString()}자 중 ${(offset + 1).toLocaleString()}~${end.toLocaleString()}자)\n` : "";
+  const tail = end < total
+    ? `\n\n…(${label} 전체 ${total.toLocaleString()}자 중 ${end.toLocaleString()}자까지 읽었습니다. 나머지는 ${tool}(offset=${end})로 이어서 읽으세요.)`
+    : `\n\n(${label} 끝)`;
+  return head + text.slice(offset, end) + tail;
 }
 
 const where = () => {
@@ -330,7 +339,7 @@ async function naverSearch(query, kind = "all") {
 }
 
 // contains: 쉼표로 나눈 낱말이 들어 있는 줄(과 앞뒤 한 줄)만 돌려준다 → 긴 페이지를 다 읽지 않아도 됨
-async function getPageText(contains, maxChars) {
+async function getPageText(contains, maxChars, offset = 0) {
   let text = await call("__cb.text()");
   if (contains) {
     const keys = String(contains).split(",").map((k) => k.trim().toLowerCase()).filter(Boolean);
@@ -341,8 +350,7 @@ async function getPageText(contains, maxChars) {
     for (const i of picked) { if (i > last + 1 && out.length) out.push("…"); out.push(lines[i]); last = i; }
     text = out.length ? `(「${keys.join(", ")}」이(가) 들어 있는 부분만 ${picked.length}줄)\n` + out.join("\n") : `「${keys.join(", ")}」이(가) 들어 있는 줄이 없습니다.`;
   }
-  if (maxChars && text.length > maxChars) text = text.slice(0, maxChars) + `\n…(${maxChars}자까지만)`;
-  return `${where()}\n\n${cap(text)}`;
+  return `${where()}\n\n${cap(text, "페이지", offset, maxChars || MAX_TEXT)}`;
 }
 
 // 글자가 화면에 나타날(또는 사라질) 때까지 기다린다. 고정 시간 대기보다 빠르고 확실하다
@@ -358,9 +366,9 @@ async function waitFor(text, gone = false, timeoutSec = 10) {
   throw new Error(`${timeoutSec}초 동안 「${text}」이(가) ${gone ? "사라지지 않았습니다" : "나타나지 않았습니다"}. ${where()}`);
 }
 
-async function readPage(filter, ref, depth = 15) {
+async function readPage(filter, ref, depth = 15, offset = 0) {
   const tree = await call(`__cb.readPage(${JSON.stringify(filter || null)}, ${JSON.stringify(ref || null)}, ${Number(depth) || 15})`);
-  return `${where()}\n\n${cap(tree, "목록")}`;
+  return `${where()}\n\n${cap(tree, "목록", offset, MAX_TEXT, "read_page")}`;
 }
 
 // ---------- 안전 확인 ----------
